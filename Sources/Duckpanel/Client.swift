@@ -1,0 +1,611 @@
+import Foundation
+
+public struct DuckpanelOptions {
+  package var rawEndpoint: Any?
+  public var endpoint: URL? {
+    get { (rawEndpoint as? String).flatMap { URL(string: $0) } }
+    set { rawEndpoint = newValue?.absoluteString }
+  }
+  public var flushAt = 50
+  public var flushInterval: TimeInterval = 10
+  public var maxQueuedEvents = 10000
+  public var storageDirectory: URL?
+  /// Controls automatic hooks on platforms that provide them. Manual capture stays available.
+  public var captureErrors = true
+  public var appVersion: String?
+  var bundle = Bundle.main
+  var screenSize: @MainActor @Sendable () -> CGSize? = DeviceInfo.screenSize
+  var isSimulator = DeviceInfo.isSimulator
+  private var explicitEnvironment: String?
+  public var environment: String {
+    get { explicitEnvironment ?? (isSimulator ? "development" : "production") }
+    set { explicitEnvironment = newValue }
+  }
+  public var release: String?
+  public var debugID: String?
+  public var updateID: String?
+  public var beforeSend: (@Sendable ([String: Any]) -> [String: Any]?)?
+  public var optOutByDefault = false
+  var notificationCenter = NotificationCenter.default
+  var clock: @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
+  public var ttl: Any?
+  public var logger: @Sendable (String) -> Void = {
+    FileHandle.standardError.write(Data(($0 + "\n").utf8))
+  }
+  package var requestTimeout: TimeInterval = 30
+  public init(endpoint: URL? = nil) { self.endpoint = endpoint }
+  public init(endpoint: String) { rawEndpoint = endpoint }
+}
+
+public enum Duckpanel {
+  public static let defaultEndpoint = "https://ingest.duckpanel.io"
+
+  package static func resolveEndpoint(_ input: Any?, warn: (String) -> Void) -> String? {
+    if input == nil || input is NSNull { return defaultEndpoint }
+    if let text = input as? String {
+      if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return defaultEndpoint }
+      if let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+        scheme == "http" || scheme == "https", url.host?.isEmpty == false,
+        url.query == nil, url.fragment == nil,
+        text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+      {
+        return text.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+      }
+    }
+    warn("duckpanel: invalid endpoint; expected an http(s) base URL without query or fragment")
+    return nil
+  }
+
+  public static func initialize(projectKey: String, options: DuckpanelOptions = .init())
+    -> DuckpanelClient
+  {
+    let client = DuckpanelClient(logger: options.logger)
+    client.initialize(projectKey: projectKey, options: options)
+    return client
+  }
+}
+
+private func automaticProperties() -> [String: String] {
+  #if os(macOS)
+    let platform = "macos"
+  #elseif os(watchOS)
+    let platform = "watchos"
+  #elseif os(tvOS)
+    let platform = "tvos"
+  #elseif os(visionOS)
+    let platform = "visionos"
+  #else
+    let platform = "ios"
+  #endif
+  let version = ProcessInfo.processInfo.operatingSystemVersion
+  let locale = Locale.preferredLanguages.first ?? Locale.current.identifier
+  return [
+    "$platform": platform, "$os": platform,
+    "$os_version": "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)",
+    "$locale": locale.components(separatedBy: "@")[0].replacingOccurrences(of: "_", with: "-"),
+  ]
+}
+
+// All mutable state belongs to queue. Only immutable snapshots cross into it.
+public final class DuckpanelClient: @unchecked Sendable {
+  private let queue = DispatchQueue(label: "duckpanel")
+  private let queueKey = DispatchSpecificKey<Bool>()
+  private var fatalWriter: FatalWriter?
+  private var errors = ErrorReports()
+  private var sessionID = UUID().uuidString {
+    didSet {
+      if sessionID != oldValue { fatalWriter?.updateSession(sessionID) }
+    }
+  }
+  private var lastEvent: Int64?
+  private var automatic = automaticProperties()
+  private var optedOut = false
+  private var warn: @Sendable (String) -> Void
+  private var settings: Settings?
+  private struct Settings: Sendable {
+    let captureErrors: Bool
+    let metadata: [String: String]
+    let beforeSend: (@Sendable (Report) -> Report?)?
+    let ttl: TTL?
+    let limit: Int
+    let size: Int
+    let interval: TimeInterval
+    let file: URL
+    let request: URLRequest
+    let clock: @Sendable () -> Int64
+  }
+  private var session: URLSession?
+  private var box = Outbox()
+  private var sending = false
+  private var lifecycle: Lifecycle?
+  private var closed = false
+  private var timer: DispatchSourceTimer?
+  private var snapshot: DispatchSourceTimer?
+  private var storageWarned = false
+  private var retry: DispatchWorkItem?
+  private var waiters = [(Set<UUID>, CheckedContinuation<Void, Never>)]()
+
+  public init(
+    logger: @escaping @Sendable (String) -> Void = {
+      FileHandle.standardError.write(Data(($0 + "\n").utf8))
+    }
+  ) {
+    warn = logger
+    queue.setSpecific(key: queueKey, value: true)
+  }
+
+  public func initialize(projectKey key: String, options o: DuckpanelOptions = .init()) {
+    guard let base = Duckpanel.resolveEndpoint(o.rawEndpoint, warn: o.logger),
+      let url = URL(string: base + Wire.path(key: key))
+    else { return }
+    let appVersion =
+      o.appVersion ?? o.bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    let screenSize = o.screenSize
+    let screen = Thread.isMainThread ? MainActor.assumeIsolated { screenSize() } : nil
+    let needsScreen = !Thread.isMainThread
+    let logger = o.logger
+    let captureErrors = o.captureErrors
+    let defaultOut = o.optOutByDefault
+    let timeout = o.requestTimeout
+    var warnings = [String]()
+    func clamp<T: Comparable>(_ value: T, _ range: ClosedRange<T>, _ name: String) -> T {
+      if range.contains(value) { return value }
+      warnings.append("duckpanel: clamped " + name)
+      return value > range.upperBound ? range.upperBound : range.lowerBound
+    }
+    var post = URLRequest(url: url, timeoutInterval: timeout)
+    post.httpMethod = "POST"
+    post.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    post.setValue("gzip", forHTTPHeaderField: "Content-Encoding")
+    var metadata = ["$environment": o.environment]
+    metadata["$release"] = o.release
+    metadata["$debug_id"] = o.debugID
+    metadata["$update_id"] = o.updateID
+    let config = Settings(
+      captureErrors: captureErrors, metadata: metadata, beforeSend: o.beforeSend,
+      ttl: TTL.validate(o.ttl, now: o.clock()) { warnings.append($0) },
+      limit: clamp(o.maxQueuedEvents, 100...100000, "maxQueuedEvents"),
+      size: clamp(o.flushAt, 1...500, "flushAt"),
+      interval: clamp(o.flushInterval, 1...600, "flushInterval"),
+      file: Outbox.file(directory: o.storageDirectory, key: key), request: post, clock: o.clock)
+    let lifecycle = Lifecycle(center: o.notificationCenter) { [weak self] in
+      self?.background()
+    }
+    queue.async { [self, warnings] in
+      guard !self.closed, self.settings == nil else {
+        self.warn("duckpanel: already initialized")
+        return
+      }
+      self.automatic["$app_version"] = appVersion
+      self.automatic["$device_model"] = DeviceInfo.model
+      if needsScreen {
+        DispatchQueue.main.async { [weak self] in
+          let size = screenSize()
+          self?.queue.async { [weak self] in self?.setScreen(size) }
+        }
+      } else {
+        self.setScreen(screen)
+      }
+      self.warn = logger
+      warnings.forEach(logger)
+      self.lifecycle = lifecycle
+      self.settings = config
+      self.session = Transport.session(timeout: timeout)
+      self.start(config, defaultOut: defaultOut)
+    }
+  }
+  deinit {
+    snapshot?.cancel()
+    timer?.cancel()
+    session?.invalidateAndCancel()
+  }
+
+  private func installWriter(_ config: Settings) {
+    var metadata: Report = config.metadata
+    metadata.merge(automatic) { _, new in new }
+    metadata["$session_id"] = sessionID
+    fatalWriter = FatalWriter(config.file, metadata: metadata)
+  }
+
+  private func setScreen(_ size: CGSize?) {
+    guard let size else { return }
+    automatic["$screen"] = "\(Int(size.width))x\(Int(size.height))"
+  }
+
+  private func background() {
+    if DispatchQueue.getSpecific(key: queueKey) == nil {
+      queue.sync { background() }
+      return
+    }
+    guard lifecycle != nil else { return }
+    save()
+    Lifecycle.send(self)
+  }
+
+  public func close() {
+    if DispatchQueue.getSpecific(key: queueKey) == nil {
+      queue.sync { close() }
+      return
+    }
+    guard !closed else { return }
+    closed = true
+    fatalWriter = nil
+    lifecycle = nil
+    snapshot?.cancel()
+    timer?.cancel()
+    retry?.cancel()
+    save()
+    settings = nil
+    session?.invalidateAndCancel()
+    session = nil
+    for (_, waiter) in waiters { waiter.resume() }
+    waiters.removeAll()
+  }
+
+  private func start(_ config: Settings, defaultOut: Bool) {
+    let file = config.file
+    let interval = config.interval
+    let size = config.size
+    let limit = config.limit
+    do {
+      box = try Outbox.load(file)
+      try box.replay(file, warn: warn)
+    } catch {
+      warn("duckpanel: could not read storage, starting empty")
+    }
+    optedOut = box.choice ?? defaultOut
+    if optedOut { discard() }
+    if config.captureErrors && !optedOut {
+      if let report = FatalWriter.recover(file) { submit(report, settings: config) }
+      installWriter(config)
+    } else {
+      try? FileManager.default.removeItem(at: FatalWriter.path(file))
+    }
+    box.trim(to: limit)
+    if !box.rows.isEmpty { box.build(size: size) }
+    save()
+    let snapshot = DispatchSource.makeTimerSource(queue: queue)
+    snapshot.setEventHandler { [weak self] in self?.save() }
+    snapshot.resume()
+    self.snapshot = snapshot
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.schedule(deadline: .now() + interval, repeating: interval)
+    timer.setEventHandler { [weak self] in self?.buildPending() }
+    timer.resume()
+    self.timer = timer
+    pump()
+  }
+
+  private var ready: Bool {
+    if settings != nil { return true }
+    warn("duckpanel: call initialize first")
+    return false
+  }
+
+  public var distinctID: String {
+    get async {
+      await withCheckedContinuation { continuation in
+        queue.async {
+          continuation.resume(returning: self.ready ? self.box.distinctID : "")
+        }
+      }
+    }
+  }
+  public var hasOptedOut: Bool {
+    get async {
+      await withCheckedContinuation { continuation in
+        queue.async {
+          continuation.resume(returning: self.ready && self.optedOut)
+        }
+      }
+    }
+  }
+
+  public func reset() {
+    queue.async {
+      guard self.ready else { return }
+      self.box.anonymous = UUID().uuidString
+      self.box.user = nil
+      self.box.properties = [:]
+      self.sessionID = UUID().uuidString
+      self.errors.clear()
+      self.fatalWriter?.clear()
+      self.lastEvent = nil
+      self.save()
+    }
+  }
+  private func discard() {
+    box.rows.removeAll()
+    box.batches.removeAll()
+    box.dropped = 0
+    retry?.cancel()
+  }
+  public func optOut() { setConsent(true) }
+  public func optIn() { setConsent(false) }
+  private func setConsent(_ out: Bool) {
+    queue.async {
+      guard self.ready else { return }
+      self.errors.clear()
+      self.fatalWriter?.clear()
+      self.box.choice = out
+      self.optedOut = out
+      if out {
+        self.discard()
+        self.fatalWriter = nil
+        if let settings = self.settings {
+          try? FileManager.default.removeItem(at: FatalWriter.path(settings.file))
+        }
+      } else if let settings = self.settings, settings.captureErrors, self.fatalWriter == nil {
+        self.installWriter(settings)
+      }
+      self.save()
+      self.pump()
+    }
+  }
+  public func identify(_ id: String) {
+    queue.async {
+      guard self.ready, !self.optedOut else { return }
+      guard !id.isEmpty else {
+        self.warn("duckpanel: empty user id")
+        return
+      }
+      guard id != self.box.distinctID else { return }
+      self.box.user = id
+      self.save()
+      self.record("$identify", ["$anon_distinct_id": self.box.anonymous])
+    }
+  }
+  public func setUserProperties(_ properties: [String: Any]) {
+    track("$set", properties: ["$set": properties])
+  }
+  public func setOnce(_ properties: [String: Any]) {
+    track("$set_once", properties: ["$set_once": properties])
+  }
+  public func increment(_ key: String, by amount: Double = 1) {
+    track("$add", properties: ["$add": [key: amount]])
+  }
+  public func register(_ properties: [String: Any]) { submit(nil, properties, nil, nil) }
+  public func track(_ name: String, properties: [String: Any] = [:], ttl: Any? = nil) {
+    submit(name, properties, ttl, nil)
+  }
+  func track(_ name: String, at time: Int64, ttl: Any? = nil) { submit(name, [:], ttl, time) }
+
+  private func submit(_ name: String?, _ properties: [String: Any], _ ttl: Any?, _ time: Int64?) {
+    let data =
+      JSONSerialization.isValidJSONObject(properties)
+      ? try? JSONSerialization.data(withJSONObject: properties) : nil
+    let parts = TTL(parts: ttl)
+    let supplied = ttl != nil
+    let enqueue: @Sendable () -> Void = {
+      guard self.ready, !self.optedOut else { return }
+      guard let data, let props = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+      else {
+        self.warn("duckpanel: properties cannot be encoded as JSON")
+        return
+      }
+      guard let name else {
+        self.box.properties.merge(props) { _, new in new }
+        self.save()
+        return
+      }
+      self.record(name, props, time: time, parts: parts, supplied: supplied)
+    }
+    // A logger can call back into the client while the queue is already busy.
+    if DispatchQueue.getSpecific(key: queueKey) != nil {
+      queue.async(execute: enqueue)
+    } else {
+      queue.sync(execute: enqueue)
+    }
+  }
+
+  /// The frame identifies the capture site. Swift errors do not retain a throw stack.
+  public func captureError(
+    _ error: any Error, context: [String: Any]? = nil,
+    function: String = #function, file: String = #fileID, line: Int = #line, column: Int = #column
+  ) {
+    capture(
+      type: String(describing: type(of: error)), message: String(describing: error),
+      context: context,
+      frames: [
+        ["function": function, "file": file, "line": line, "column": column, "in_app": true]
+      ])
+  }
+
+  public func captureError(_ message: String, context: [String: Any]? = nil) {
+    capture(type: "Error", message: message, context: context, frames: [])
+  }
+
+  private func capture(type: String, message: String, context: Report?, frames: [Report]) {
+    // A logger or hook may itself try to report an error on this queue.
+    guard DispatchQueue.getSpecific(key: queueKey) == nil else { return }
+    queue.sync {
+      guard ready, !optedOut, let settings else { return }
+      var report: Report = settings.metadata
+      report["$error_type"] = type
+      report["$error_message"] = message
+      report["$handled"] = true
+      report["$fatal"] = false
+      report["$frames"] = frames
+      report["$trail"] = errors.trail
+      report["$context"] = context
+      submit(report, settings: settings)
+    }
+  }
+
+  private func submit(_ input: Report, settings: Settings) {
+    var report = input
+    report["$repeats"] = 0
+    ErrorReports.normalize(&report)
+    if let hook = settings.beforeSend {
+      guard let edited = hook(report) else { return }
+      report = edited
+      ErrorReports.normalize(&report)
+    }
+    guard JSONSerialization.isValidJSONObject(report),
+      let data = try? JSONSerialization.data(withJSONObject: report),
+      var snapshot = try? JSONSerialization.jsonObject(with: data) as? Report
+    else {
+      warn("duckpanel: invalid error report")
+      return
+    }
+    let time = settings.clock()
+    guard let repeats = errors.limiter.admit(snapshot, at: time) else { return }
+    snapshot["$repeats"] = repeats
+    record("$error", snapshot, time: time, errorCapture: true)
+  }
+
+  private func record(
+    _ name: String, _ properties: [String: Any], time: Int64? = nil, parts: TTL? = nil,
+    supplied: Bool = false, errorCapture: Bool = false
+  ) {
+    guard let settings, !optedOut else { return }
+    let time = time ?? settings.clock()
+    var days = settings.ttl?.eventDays(at: time)
+    if supplied && !name.hasPrefix("$") {
+      if let own = parts?.days(at: time), (1...3650).contains(own) {
+        days = min(days ?? own, own)
+      } else {
+        warn(TTL.warning)
+      }
+    }
+    let session = lastEvent.map { time - $0 > 1_800_000 } == true ? UUID().uuidString : sessionID
+    var props: Report = errorCapture ? [:] : box.properties
+    for (key, value) in automatic { props[key] = value }
+    props["$session_id"] = session
+    props.merge(properties) { _, new in new }
+    if errorCapture {
+      guard let fitted = ErrorReports.budget(props, registered: box.properties) else {
+        warn("duckpanel: error report exceeds 64 KiB")
+        return
+      }
+      props = fitted
+    }
+    guard
+      let row = WireEvent(
+        name: name, time: time, distinctID: box.distinctID, props: props, ttlDays: days,
+        errorCapture: errorCapture, warn: warn)
+    else { return }
+    if !errorCapture {
+      errors.track(name, props: properties, time: time)
+      if let crumb = errors.trail.last { fatalWriter?.append(crumb) }
+    }
+    lastEvent = time
+    sessionID = session
+    box.rows.append(row)
+    box.trim(to: settings.limit)
+    do {
+      try box.appendJournal(row, to: settings.file)
+      #if DEBUG || BURST_BENCHMARK
+        counts.appends += 1
+      #endif
+    } catch { storageWarning() }
+    if box.rows.count >= settings.size {
+      buildPending()
+    } else if errorCapture || name == "$identify" {
+      save()
+    } else {
+      snapshot?.schedule(deadline: .now() + .milliseconds(100))
+    }
+  }
+
+  // Acknowledge durable storage without waiting for HTTP.
+  package func saved() async {
+    await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
+  }
+
+  public func flush() async {
+    await withCheckedContinuation { continuation in
+      queue.async {
+        guard self.ready else {
+          continuation.resume()
+          return
+        }
+        if self.box.rows.isEmpty { self.save() }
+        guard !self.optedOut else {
+          continuation.resume()
+          return
+        }
+        self.buildPending()
+        let ids = Set(self.box.batches.filter { $0.due <= .now() }.map(\.id))
+        if ids.isEmpty { continuation.resume() } else { self.waiters.append((ids, continuation)) }
+        self.pump()
+      }
+    }
+  }
+
+  #if DEBUG || BURST_BENCHMARK
+    private var counts = (calls: 0, writes: 0, appends: 0)
+    var saveCounts: (calls: Int, writes: Int, appends: Int) { queue.sync { counts } }
+  #endif
+
+  private func storageWarning() {
+    guard !storageWarned else { return }
+    storageWarned = true
+    warn("duckpanel: could not save queued events")
+  }
+
+  private func save() {
+    snapshot?.schedule(deadline: .distantFuture)
+    guard let file = settings?.file else { return }
+    do {
+      #if DEBUG || BURST_BENCHMARK
+        counts.calls += 1
+      #endif
+      try box.save(file)
+      #if DEBUG || BURST_BENCHMARK
+        counts.writes += 1
+      #endif
+    } catch { storageWarning() }
+  }
+
+  private func buildPending() {
+    guard let size = settings?.size, !optedOut, !box.rows.isEmpty else { return }
+    box.build(size: size)
+    save()
+    pump()
+  }
+
+  private func pump() {
+    let active = Set(box.batches.map(\.id))
+    waiters.removeAll { ids, continuation in
+      guard ids.isDisjoint(with: active) else { return false }
+      continuation.resume()
+      return true
+    }
+    guard !sending, !optedOut, let session, let request = settings?.request else { return }
+    retry?.cancel()
+    guard let batch = box.batches.first(where: { $0.due <= .now() }) else {
+      if let due = box.batches.map(\.due).min() {
+        let work = DispatchWorkItem { [weak self] in self?.pump() }
+        retry = work
+        queue.asyncAfter(deadline: due, execute: work)
+      }
+      return
+    }
+    sending = true
+    var post = request
+    post.httpBody = batch.body
+    session.dataTask(with: post) { _, response, error in
+      let status = error == nil ? (response as? HTTPURLResponse)?.statusCode : nil
+      self.queue.async { self.complete(batch.id, status: status) }
+    }.resume()
+  }
+
+  private func complete(_ id: UUID, status: Int?) {
+    guard !closed else { return }
+    sending = false
+    if let index = box.batches.firstIndex(where: { $0.id == id }) {
+      if status == nil || status == 429 || (500...599).contains(status ?? 0) {
+        let attempts = box.batches[index].attempts
+        let delay = Double(min(300, 1 << attempts)) * Double.random(in: 0.8...1.2)
+        box.batches[index].attempts = min(9, attempts + 1)
+        box.batches[index].due = .now() + delay
+      } else {
+        box.batches.remove(at: index)
+      }
+      save()
+    }
+    for i in waiters.indices { waiters[i].0.remove(id) }
+    pump()
+  }
+}

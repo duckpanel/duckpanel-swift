@@ -1,0 +1,85 @@
+import Foundation
+import Testing
+
+@testable import Duckpanel
+
+@Test func expiredWindowsLeaveBeforeActiveWindows() {
+  var full = ErrorLimiter()
+  for _ in 0..<5 { _ = full.admit(["$error_type": "old"], at: 0) }
+  for _ in 0..<5 { _ = full.admit(["$error_type": "active"], at: 100) }
+  for i in 2..<1000 { _ = full.admit(["$error_type": String(i)], at: 100) }
+  _ = full.admit(["$error_type": "old"], at: 200)
+  _ = full.admit(["$error_type": "new"], at: 60000)
+  #expect(full.admit(["$error_type": "active"], at: 60000) == nil)
+}
+
+#if os(macOS)
+  nonisolated(unsafe) private var calls = 0
+  private final class Crash: NSException, @unchecked Sendable {
+    override var callStackSymbols: [String] {
+      [
+        "0 CoreFoundation 0x123 raise + 12", "1 Duckpanel 0x234 capture + 3",
+        "2 Demo 0x345 checkout + 4",
+      ]
+    }
+  }
+
+  // Isolate the process-wide hook from concurrently running client tests.
+  @Test func fatalRecovery() async {
+    await #expect(processExitsWith: .success) {
+
+      NSSetUncaughtExceptionHandler { _ in calls += 1 }
+      let original = unsafeBitCast(NSGetUncaughtExceptionHandler()!, to: UInt.self)
+      let server = try Server()
+      defer { server.stop() }
+      var options = server.options
+      options.captureErrors = false
+      let exception = Crash(name: .rangeException, reason: "bad index")
+      let disabled = Duckpanel.initialize(projectKey: "a+b", options: options)
+      await disabled.saved()
+      precondition(unsafeBitCast(NSGetUncaughtExceptionHandler()!, to: UInt.self) == original)
+      NSGetUncaughtExceptionHandler()!(exception)
+      precondition(calls == 1)
+      disabled.close()
+      options.captureErrors = true
+      options.release = "original"
+      let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+      client.reset()
+      client.identify("user")
+      await client.saved()
+      NSGetUncaughtExceptionHandler()!(exception)
+      precondition(calls == 2)
+      let file = server.directory.appendingPathComponent(
+        "300273daf0bb57c239f83585d71ced54ce6b3b5fb81615abbeeb3f9cf5fae92f.fatal")
+      let bytes = try Data(contentsOf: file)
+      precondition(bytes.range(of: Data("bad index".utf8)) != nil)
+      client.close()
+      precondition(unsafeBitCast(NSGetUncaughtExceptionHandler()!, to: UInt.self) == original)
+      NSGetUncaughtExceptionHandler()!(exception)
+      precondition(calls == 3)
+      options.release = "new"
+      options.beforeSend = { report in
+        var edited = report
+        edited["$error_message"] = "edited"
+        return edited
+      }
+      for _ in 0..<2 {
+        let next = Duckpanel.initialize(projectKey: "a+b", options: options)
+        await next.flush()
+        next.close()
+      }
+      let events = try server.events().filter { $0["event"] as? String == "$error" }
+      precondition(events.count == 1)
+      let props = events[0]["props"] as! Report
+      let identity = try server.events().first { $0["event"] as? String == "$identify" }
+      let session = (identity?["props"] as? Report)?["$session_id"] as? String
+      precondition(props["$session_id"] as? String == session)
+      precondition(props["$fatal"] as? Bool == true && props["$handled"] as? Bool == false)
+      precondition(
+        props["$error_message"] as? String == "edited" && props["$release"] as? String == "original"
+      )
+      precondition((props["$trail"] as? [Report])?.last?["message"] as? String == "$identify")
+      precondition((props["$frames"] as? [Report])?.first?["function"] as? String == "checkout")
+    }
+  }
+#endif

@@ -1,0 +1,173 @@
+import Foundation
+import Testing
+
+@testable import Duckpanel
+
+extension Server {
+  func events() throws -> [[String: Any]] {
+    try requests.flatMap { try #require(unpack($0)["events"] as? [[String: Any]]) }
+  }
+}
+
+@Test func identityAndUpdates() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let c = DuckpanelClient(logger: s.options.logger)
+  c.track("early")
+  await c.flush()
+  c.initialize(projectKey: "a+b", options: s.options)
+  c.initialize(projectKey: "ignored", options: s.options)
+  let id = await c.distinctID
+  let uuid = try #require(UUID(uuidString: id))
+  #expect(uuid.uuid.6 >> 4 == 4)
+  c.register(["tier": "base", "$platform": "wrong", "$session_id": "wrong"])
+  c.track("first", properties: ["tier": "custom", "$session_id": "custom"])
+  c.identify("")
+  c.identify("user")
+  c.identify("user")
+  c.setUserProperties(["a": 1])
+  c.setOnce(["b": 2])
+  c.increment("count")
+  c.reset()
+  c.track("new")
+  await c.flush()
+  let rows = try s.events()
+  #expect(
+    rows.compactMap { $0["event"] as? String } == [
+      "first", "$identify", "$set", "$set_once", "$add", "new",
+    ])
+  try #require(rows.count == 6)
+  let p = try #require(rows.map { $0["props"] } as? [[String: Any]])
+  #expect(p[0]["tier"] as? String == "custom")
+  #expect(p[0]["$session_id"] as? String == "custom")
+  #expect(p[1]["$anon_distinct_id"] as? String == id)
+  #expect(rows[1]["distinct_id"] as? String == "user")
+  #expect(p[1]["tier"] as? String == "base")
+  #if os(macOS)
+    #expect(p[1]["$platform"] as? String == "macos")
+    #expect(p[1]["$os"] as? String == "macos")
+  #endif
+  #expect(p[1]["$os_version"] != nil)
+  #expect((p[1]["$locale"] as? String)?.contains("_") == false)
+  #expect(p[2]["$set"] as? [String: Int] == ["a": 1])
+  #expect(p[3]["$set_once"] as? [String: Int] == ["b": 2])
+  #expect(p[4]["$add"] as? [String: Int] == ["count": 1])
+  #expect(p[5]["tier"] == nil)
+  #expect(p[5]["$session_id"] as? String != p[1]["$session_id"] as? String)
+  #expect(await c.distinctID != id)
+  #expect(s.messages.count == 4)
+}
+
+@Test func sessionsAndLifetime() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  var o = s.options
+  o.ttl = ["months": 1]
+  let start: Int64 = 1_738_281_600_000
+  o.clock = { start }
+  var c: DuckpanelClient? = Duckpanel.initialize(projectKey: "a+b", options: o)
+  let id = await c?.distinctID
+  c?.track("start", at: start)
+  c?.track("boundary", at: start + 1_800_000, ttl: ["days": 2])
+  c?.track("$internal", at: start + 3_600_001, ttl: ["days": 1])
+  c?.track("march", at: start + 30 * 86_400_000)
+  await c?.saved()
+  c = nil
+  let next = Duckpanel.initialize(projectKey: "a+b", options: s.options)
+  #expect(await next.distinctID == id)
+  next.track("restart")
+  await next.flush()
+  let rows = try s.events()
+  #expect(rows.compactMap { $0["ttl_days"] as? Int } == [28, 2, 28, 31])
+  let ids = rows.compactMap { ($0["props"] as? [String: Any])?["$session_id"] as? String }
+  try #require(ids.count == 5)
+  #expect(ids[0] == ids[1])
+  #expect(ids[1] != ids[2])
+  #expect(ids[3] != ids[4])
+}
+
+@Test func consentAcrossLaunches() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  var o = s.options
+  var c: DuckpanelClient? = Duckpanel.initialize(projectKey: "a+b", options: o)
+  c?.identify("known")
+  await c?.saved()
+  c = nil
+  o.optOutByDefault = true
+  c = Duckpanel.initialize(projectKey: "a+b", options: o)
+  #expect(await c?.hasOptedOut == true)
+  #expect(await c?.distinctID == "known")
+  c?.optOut()
+  await c?.saved()
+  c = nil
+  o.optOutByDefault = false
+  c = Duckpanel.initialize(projectKey: "a+b", options: o)
+  #expect(await c?.hasOptedOut == true)
+  c?.reset()
+  let id = await c?.distinctID
+  #expect(id != "known")
+  c?.track("", ttl: 0)
+  c?.identify("ignored")
+  c?.register(["ignored": true])
+  c?.increment("ignored")
+  await c?.flush()
+  c?.optIn()
+  await c?.saved()
+  c = nil
+  o.optOutByDefault = true
+  let next = Duckpanel.initialize(projectKey: "a+b", options: o)
+  #expect(await next.hasOptedOut == false)
+  #expect(await next.distinctID == id)
+  next.track("ok")
+  await next.flush()
+  let rows = try s.events()
+  #expect(rows.compactMap { $0["event"] as? String } == ["ok"])
+  #expect((rows.first?["props"] as? [String: Any])?["ignored"] == nil)
+  #expect(s.messages.isEmpty)
+}
+
+@Test func discardDuringSend() async throws {
+  let s = try Server([0])
+  defer { s.stop() }
+  var o = s.options
+  o.requestTimeout = 0.5
+  o.flushAt = 2
+  let c = Duckpanel.initialize(projectKey: "a+b", options: o)
+  for _ in 0..<5 { c.track("old") }
+  await c.saved()
+  c.optOut()
+  c.optIn()
+  c.track("new")
+  await c.flush()
+  let state = try Outbox.load(Outbox.file(directory: s.directory, key: "a+b"))
+  #expect(state.batches.isEmpty && state.rows.isEmpty && state.dropped == 0)
+  #expect(try s.events().compactMap { $0["event"] as? String } == ["old", "old", "new"])
+}
+
+@Test @MainActor func mergedPropertyLimit() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  var options = s.options
+  options.appVersion = "2.1"
+  options.screenSize = { CGSize(width: 390, height: 844) }
+  let c = Duckpanel.initialize(projectKey: "a+b", options: options)
+  c.register(["tier": "base"])
+  var caller = Dictionary(uniqueKeysWithValues: (0..<246).map { ("key\($0)", $0) })
+  c.track("atLimit", properties: caller)
+  caller["extra"] = 1
+  c.track("overLimit", properties: caller)
+  await c.flush()
+
+  let rows = try s.events()
+  #expect(rows.compactMap { $0["event"] as? String } == ["atLimit"])
+  let props = try #require(rows.first?["props"] as? [String: Any])
+  #expect(props.count == 255)
+  for key in [
+    "$platform", "$os", "$os_version", "$locale", "$session_id", "tier", "$app_version", "$screen",
+    "$device_model",
+  ] {
+    #expect(props[key] != nil)
+  }
+  #expect(s.messages == ["duckpanel: more than 255 properties"])
+}
