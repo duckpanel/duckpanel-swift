@@ -6,8 +6,7 @@ The Swift 6 core supports iOS 15, macOS 12, tvOS 15, watchOS 8 and visionOS 1 or
 
 ## Quick start
 
-Once the repository is public and tagged, add this Swift Package Manager
-dependency to `Package.swift`. Use `upToNextMinor` to accept patch updates
+Add this Swift Package Manager dependency to `Package.swift`. Use `upToNextMinor` to accept patch updates
 because minor releases during 0.x may introduce breaking changes.
 
 ```swift
