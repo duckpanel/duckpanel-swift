@@ -56,6 +56,7 @@ final class FatalWriter {
     guard fields.count >= 3, let crumbs = fields.last else { return nil }
     report["$error_type"] = String(decoding: fields[0], as: UTF8.self)
     report["$error_message"] = String(decoding: fields[1], as: UTF8.self)
+    report["$mechanism"] = "exception"
     report["$fatal"] = true
     report["$handled"] = false
     report["$trail"] = crumbs.split(separator: 10).compactMap {
@@ -83,6 +84,6 @@ final class FatalWriter {
     ].contains { image.hasPrefix($0) }
     let sdk =
       image == "Duckpanel" || function.contains("9Duckpanel") || function.hasPrefix("Duckpanel.")
-    return ["function": function, "file": image, "line": 0, "column": 0, "in_app": !system && !sdk]
+    return ["function": function, "file": image, "in_app": !system && !sdk]
   }
 }

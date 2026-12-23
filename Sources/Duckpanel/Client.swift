@@ -413,12 +413,11 @@ public final class DuckpanelClient: @unchecked Sendable {
     _ error: any Error, context: [String: Any]? = nil,
     function: String = #function, file: String = #fileID, line: Int = #line, column: Int = #column
   ) {
+    var frame: Report = ["function": function, "file": file, "line": line, "in_app": true]
+    if column >= 1 { frame["column"] = column - 1 }
     capture(
       type: String(describing: type(of: error)), message: String(describing: error),
-      context: context,
-      frames: [
-        ["function": function, "file": file, "line": line, "column": column, "in_app": true]
-      ])
+      context: context, frames: [frame])
   }
 
   public func captureError(_ message: String, context: [String: Any]? = nil) {
@@ -433,6 +432,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       var report: Report = settings.metadata
       report["$error_type"] = type
       report["$error_message"] = message
+      report["$mechanism"] = "exception"
       report["$handled"] = true
       report["$fatal"] = false
       report["$frames"] = frames

@@ -16,11 +16,13 @@ private typealias Props = [String: Any]
   o.environment = "development"
   o.captureErrors = false
   o.ttl = ["days": 3]
+  let callLine: Int
   do {
     let c = Duckpanel.initialize(projectKey: "a+b", options: o)
     c.register(["tier": "basic"])
     c.track("step", properties: ["index": 2])
     c.identify("user")
+    callLine = #line + 1
     c.captureError(Failure.missing, context: ["nested": ["a": ["b": [1]]]])
     let box = try Outbox.load(Outbox.file(directory: s.directory, key: "a+b"))
     #expect(box.rows.last?.object["event"] as? String == "$error")
@@ -31,7 +33,8 @@ private typealias Props = [String: Any]
   #expect(row["ttl_days"] as? Int == 3)
   let p = try #require(row["props"] as? Props)
   for (k, v) in [
-    "$error_type": "Failure", "$error_message": "missing", "$environment": "development",
+    "$mechanism": "exception", "$error_type": "Failure", "$error_message": "missing",
+    "$environment": "development",
     "$release": "1", "$debug_id": "debug", "$update_id": "update", "tier": "basic",
   ] {
     #expect(p[k] as? String == v)
@@ -39,12 +42,25 @@ private typealias Props = [String: Any]
   #expect(p["$handled"] as? Bool == true && p["$fatal"] as? Bool == false)
   #expect(p["$platform"] != nil && p["$session_id"] != nil && p["$context"] != nil)
   let f = try #require((p["$frames"] as? [Props])?.first)
-  #expect(f["in_app"] as? Bool == true && f["line"] is Int && f["column"] is Int)
+  #expect(f["in_app"] as? Bool == true)
+  #expect(f["line"] as? Int == callLine)
+  #expect(f["column"] as? Int == 18)  // Opening parenthesis of c.captureError.
   #expect(f["function"] != nil && f["file"] != nil)
   let crumb = try #require((p["$trail"] as? [Props])?.first)
   #expect(crumb["message"] as? String == "step" && crumb["kind"] as? String == "event")
   #expect(crumb["t"] is Int && crumb["data"] as? [String: Int] == ["index": 2])
   #expect((p["$trail"] as? [Props])?.last?["message"] as? String == "$identify")
+}
+
+@Test func unknownColumn() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let c = Duckpanel.initialize(projectKey: "a+b", options: s.options)
+  c.captureError(CancellationError(), column: 0)
+  await c.flush()
+  let props = try #require(s.events().last?["props"] as? Props)
+  let frame = try #require((props["$frames"] as? [Props])?.first)
+  #expect(frame["column"] == nil)
 }
 
 @Test func reportLimits() async throws {
@@ -84,6 +100,7 @@ private typealias Props = [String: Any]
   defer { s.stop() }
   var o = s.options
   o.beforeSend = { report in
+    #expect(report["$mechanism"] as? String == "exception")
     let message = report["$error_message"] as? String
     #expect(message != "private")
     guard message != "discard" else { return nil }
@@ -106,6 +123,7 @@ private typealias Props = [String: Any]
   #expect(reports.count == 5)
   for row in reports {
     let p = try #require(row["props"] as? Props)
+    #expect(p["$mechanism"] as? String == "exception")
     #expect(p["$error_message"] as? String == "discard")
     #expect((p["$trail"] as? [Props])?.isEmpty == true)
   }
@@ -143,7 +161,7 @@ private typealias Props = [String: Any]
   var limiter = ErrorLimiter()
   func report(_ system: Int, _ app: Int) -> Props {
     [
-      "$error_type": "Failure", "$error_message": "missing",
+      "$mechanism": "exception", "$error_type": "Failure", "$error_message": "missing",
       "$frames": [
         ["in_app": false, "line": system], ["in_app": true, "line": app],
       ],

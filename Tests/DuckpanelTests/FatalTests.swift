@@ -79,7 +79,10 @@ import Testing
         props["$error_message"] as? String == "edited" && props["$release"] as? String == "original"
       )
       precondition((props["$trail"] as? [Report])?.last?["message"] as? String == "$identify")
-      precondition((props["$frames"] as? [Report])?.first?["function"] as? String == "checkout")
+      precondition(props["$mechanism"] as? String == "exception")
+      let frames = props["$frames"] as! [Report]
+      precondition(frames.allSatisfy { $0["line"] == nil && $0["column"] == nil })
+      precondition(frames.first?["function"] as? String == "checkout")
     }
   }
 #endif
