@@ -65,14 +65,22 @@ private final class TimerClock: @unchecked Sendable {
   _ = await c.distinctID
   clock.advance(1.6)
   c.timeEnd("0")
+  c.time("after-full")
+  _ = await c.distinctID
+  clock.advance(25)
+  c.timeEnd("after-full")
   _ = await c.distinctID
   clock.advance(86_400_000)
   c.timeEnd("1")
   await c.flush()
   let rows = try s.events()
-  #expect(rows.count == 1)
+  try #require(rows.count == 2)
   let p = try #require(rows.first?["props"] as? [String: Any])
   #expect(p["$duration_ms"] as? Int == 2)
+  #expect(rows[1]["event"] as? String == "$timing")
+  let second = try #require(rows[1]["props"] as? [String: Any])
+  #expect(second["$name"] as? String == "after-full")
+  #expect(second["$duration_ms"] as? Int == 25)
   #expect(s.messages.count == 6)
 }
 
