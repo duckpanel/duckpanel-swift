@@ -41,3 +41,17 @@
     #expect(server.requests.count == 1)
   }
 #endif
+
+#if os(macOS) || (canImport(UIKit) && !os(watchOS))
+  @MainActor @Test func summaryBackground() async throws {
+    let s = try Server()
+    defer { s.stop() }
+    var o = s.options
+    o.notificationCenter = NotificationCenter()
+    let c = Duckpanel.initialize(projectKey: "a+b", options: o)
+    c.recordFrame(1)
+    o.notificationCenter.post(name: notifications[0], object: nil)
+    await c.flush()
+    #expect(try s.events().first?["event"] as? String == "$frame_stats")
+  }
+#endif

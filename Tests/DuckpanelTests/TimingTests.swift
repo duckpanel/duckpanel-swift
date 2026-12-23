@@ -105,3 +105,120 @@ private final class TimerClock: @unchecked Sendable {
   #expect(s.messages.count == 4)
   #expect(s.requests.isEmpty)
 }
+
+@Test func summaryLadders() {
+  #expect(Histogram.frame == [4, 8, 12, 17, 25, 33, 50, 75, 100, 150, 250, 400, 700, 1000, 2000])
+  #expect(
+    Histogram.call == [
+      10, 25, 50, 100, 150, 250, 400, 600, 1000, 1500, 2500, 4000, 6000, 10000, 30000,
+    ])
+  for ladder in [Histogram.frame, Histogram.call] {
+    for (i, bound) in ladder.enumerated() {
+      #expect(Histogram.bucket(ladder, bound) == i)
+      #expect(Histogram.bucket(ladder, bound + 1) == i + 1)
+    }
+  }
+}
+
+@Test func summaryWindow() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let clock = TimerClock()
+  let wall = TimerClock()
+  var o = s.options
+  o.monotonicClock = clock.read
+  o.clock = { Int64(wall.read()) }
+  let c = Duckpanel.initialize(projectKey: "a+b", options: o)
+  c.track("before")
+  await c.saved()
+  wall.advance(1_000_000)
+  clock.advance(10000)
+  for ms in [3.0, 4, 5, 16, 17, 18, 700, 701, 2001, -1, .nan] { c.recordFrame(ms) }
+  c.screen("Cart")
+  c.recordFrame(4.5)
+  c.recordCall(endpoint: "items", method: "get", ms: 10, status: 404)
+  c.recordCall(endpoint: "items", method: "GET", ms: 11, status: 500)
+  c.recordCall(endpoint: "items", method: "GET", ms: 30001, status: nil)
+  c.recordCall(endpoint: "items", method: "post", ms: 5, status: 600)
+  c.recordCall(endpoint: "items", method: "post", ms: .infinity, status: nil)
+  await c.saved()
+  clock.advance(59999)
+  c.checkDue()
+  await c.flush()
+  #expect(try s.events().count == 1)
+  clock.advance(1)
+  c.checkDue()
+  await c.saved()
+  wall.advance(1_000_000)
+  c.track("after")
+  await c.flush()
+  let rows = try s.events()
+  let props = rows.compactMap { $0["props"] as? Report }
+  try #require(props.count == 6)
+  #expect(props.first?["$session_id"] as? String != props.last?["$session_id"] as? String)
+  #expect(rows.filter { $0["event"] as? String == "$frame_stats" }.count == 2)
+  #expect(rows.filter { $0["event"] as? String == "$network_stats" }.count == 2)
+  for p in props.dropFirst().dropLast() { #expect(p["$session_id"] == nil) }
+  let scenes = props.filter { $0["$scene"] != nil }
+  #expect(
+    scenes.first { $0["$scene"] as? String == "unknown" }?["$buckets"] as? [Int] == [
+      2, 1, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1,
+    ])
+  #expect(
+    scenes.first { $0["$scene"] as? String == "Cart" }?["$buckets"] as? [Int] == [0, 1]
+      + Array(repeating: 0, count: 14))
+  let calls = props.filter { $0["$endpoint"] as? String == "items" }
+  let get = try #require(calls.first { $0["$method"] as? String == "GET" })
+  let post = try #require(calls.first { $0["$method"] as? String == "POST" })
+  #expect(get["$failed"] as? Int == 2)
+  #expect(post["$failed"] as? Int == 0)
+  #expect(get["$buckets"] as? [Int] == [1, 1] + Array(repeating: 0, count: 13) + [1])
+  #expect(post["$buckets"] as? [Int] == [1] + Array(repeating: 0, count: 15))
+  #expect(s.messages.count == 3)
+}
+
+@Test func summaryCloseAndLimits() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  var o = s.options
+  o.flushAt = 1
+  let c = Duckpanel.initialize(projectKey: "a+b", options: o)
+  for i in 0...10 {
+    c.screen(String(i))
+    c.recordFrame(5)
+  }
+  for i in 0...50 { c.recordCall(endpoint: String(i), method: "get", ms: 5, status: 200) }
+  c.close()
+  #expect(s.requests.isEmpty)
+  let next = Duckpanel.initialize(projectKey: "a+b", options: o)
+  await next.flush()
+  let props = try s.events().compactMap { $0["props"] as? Report }
+  #expect(props.count == 62)
+  #expect(
+    Set(props.compactMap { $0["$scene"] as? String }) == Set((0..<10).map(String.init) + ["other"]))
+  #expect(
+    Set(props.compactMap { $0["$endpoint"] as? String })
+      == Set((0..<50).map(String.init) + ["other"]))
+  #expect(props.first { $0["$endpoint"] as? String == "other" }?["$method"] as? String == "OTHER")
+}
+
+@Test(arguments: ["off", "sample", "consent"])
+func summaryDisabled(_ mode: String) async throws {
+  let s = try Server()
+  defer { s.stop() }
+  var o = s.options
+  if mode == "off" { o.performance = .init(frames: false, network: false) }
+  if mode == "sample" { o.performanceSampleRate = 0 }
+  let c = Duckpanel.initialize(projectKey: "a+b", options: o)
+  c.recordFrame(1)
+  c.recordCall(endpoint: "items", method: "get", ms: 1, status: nil)
+  if mode == "consent" { c.optOut() }
+  c.recordFrame(.nan)
+  c.recordCall(endpoint: "items", method: "get", ms: 1, status: nil)
+  c.optIn()
+  c.close()
+  let next = Duckpanel.initialize(projectKey: "a+b", options: o)
+  await next.flush()
+  #expect(s.requests.isEmpty)
+  #expect(s.messages.isEmpty)
+}

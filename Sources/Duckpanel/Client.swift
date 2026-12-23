@@ -130,6 +130,14 @@ public final class DuckpanelClient: @unchecked Sendable {
   private let queue = DispatchQueue(label: "duckpanel")
   private let queueKey = DispatchSpecificKey<Bool>()
   private var fatalWriter: FatalWriter?
+  private struct CallKey: Hashable {
+    let endpoint: String
+    let method: String
+  }
+  private var frames: [String: [Int]] = [:]
+  private var calls: [CallKey: (buckets: [Int], failed: Int)] = [:]
+  private var summaryDeadline: Double?
+  private var summaryTimer: DispatchSourceTimer?
   private var currentScreen: String?
   private var errors = ErrorReports()
   private var sessionID = UUID().uuidString {
@@ -279,12 +287,92 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
   }
 
+  func recordFrame(_ ms: Double) {
+    queue.async { [self] in
+      guard let duration = summaryValue(ms, .frames) else { return }
+      var scene = currentScreen ?? "unknown"
+      if frames.count >= 10 && frames[scene] == nil { scene = "other" }
+      frames[scene, default: Array(repeating: 0, count: 16)][
+        Histogram.bucket(Histogram.frame, duration)] += 1
+    }
+  }
+
+  func recordCall(endpoint: String, method: String, ms: Double, status: Int?) {
+    queue.async { [self] in
+      guard let duration = summaryValue(ms, .network) else { return }
+      var key = CallKey(endpoint: endpoint, method: method.uppercased())
+      if calls.count >= 50 && calls[key] == nil {
+        key = CallKey(endpoint: "other", method: "OTHER")
+      }
+      let index = Histogram.bucket(Histogram.call, duration)
+      calls[key, default: (Array(repeating: 0, count: 16), 0)].buckets[index] += 1
+      if status.map({ (500..<600).contains($0) }) ?? true { calls[key]?.failed += 1 }
+    }
+  }
+
+  private func summaryValue(_ ms: Double, _ kind: PerformanceKind) -> Double? {
+    guard measures(kind), let settings else { return nil }
+    let duration = ms.rounded()
+    guard duration.isFinite, duration >= 0 else {
+      warn("duckpanel: invalid performance duration")
+      return nil
+    }
+    let now = settings.monotonicClock()
+    if let summaryDeadline, now >= summaryDeadline { endWindow() }
+    if summaryDeadline == nil {
+      summaryDeadline = now + 60000
+      let timer = DispatchSource.makeTimerSource(queue: queue)
+      timer.setEventHandler { [weak self] in self?.checkDue() }
+      timer.schedule(deadline: .now() + 60)
+      summaryTimer = timer
+      timer.activate()
+    }
+    return duration
+  }
+
+  func checkDue() {
+    if DispatchQueue.getSpecific(key: queueKey) == nil {
+      queue.sync { checkDue() }
+      return
+    }
+    guard let summaryDeadline, let settings else { return }
+    let remaining = summaryDeadline - settings.monotonicClock()
+    if remaining > 0 {
+      summaryTimer?.schedule(deadline: .now() + remaining / 1000)
+    } else {
+      endWindow()
+    }
+  }
+
+  private func endWindow() {
+    summaryTimer?.cancel()
+    summaryTimer = nil
+    summaryDeadline = nil
+    let scenes = frames
+    let endpoints = calls
+    frames.removeAll()
+    calls.removeAll()
+    guard !optedOut else { return }
+    for (scene, buckets) in scenes {
+      performance("$frame_stats", ["$scene": scene, "$buckets": buckets])
+    }
+    for (key, stats) in endpoints {
+      performance(
+        "$network_stats",
+        [
+          "$endpoint": key.endpoint, "$method": key.method,
+          "$buckets": stats.buckets, "$failed": stats.failed,
+        ])
+    }
+  }
+
   private func background() {
     if DispatchQueue.getSpecific(key: queueKey) == nil {
       queue.sync { background() }
       return
     }
     guard lifecycle != nil else { return }
+    endWindow()
     save()
     Lifecycle.send(self)
   }
@@ -296,6 +384,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
     guard !closed else { return }
     closed = true
+    endWindow()
     fatalWriter = nil
     lifecycle = nil
     snapshot?.cancel()
@@ -398,6 +487,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       self.box.choice = out
       self.optedOut = out
       if out {
+        self.endWindow()
         self.timers.removeAll()
         self.discard()
         self.fatalWriter = nil
@@ -661,6 +751,7 @@ public final class DuckpanelClient: @unchecked Sendable {
         counts.appends += 1
       #endif
     } catch { storageWarning() }
+    if closed { return }
     if box.rows.count >= settings.size {
       buildPending()
     } else if errorCapture || name == "$identify" {
@@ -769,5 +860,15 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
     for i in waiters.indices { waiters[i].0.remove(id) }
     pump()
+  }
+}
+
+enum Histogram {
+  static let frame: [Double] = [4, 8, 12, 17, 25, 33, 50, 75, 100, 150, 250, 400, 700, 1000, 2000]
+  static let call: [Double] = [
+    10, 25, 50, 100, 150, 250, 400, 600, 1000, 1500, 2500, 4000, 6000, 10000, 30000,
+  ]
+  static func bucket(_ ladder: [Double], _ ms: Double) -> Int {
+    ladder.firstIndex { ms <= $0 } ?? ladder.count
   }
 }
