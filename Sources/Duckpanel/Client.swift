@@ -330,7 +330,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     return duration
   }
 
-  func checkDue() {
+  package func checkDue() {
     if DispatchQueue.getSpecific(key: queueKey) == nil {
       queue.sync { checkDue() }
       return

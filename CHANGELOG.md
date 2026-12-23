@@ -16,3 +16,14 @@ duckpanel contract 1.2.
   default to development in simulators.
 - Capture errors manually and save uncaught Objective-C exceptions for
   reporting on the next launch.
+
+## Unreleased
+
+- Measure custom durations with `time(_:)` and `timeEnd(_:properties:)`.
+- Set the current screen with `screen(_:)` or normalize a route with
+  `screen(path:)`. Preview the normalized name with `Duckpanel.routeName(_:)`.
+- Error reports include `$mechanism` and, when known, `$screen_name`.
+  Stack frame columns now start at zero.
+- `track` refuses reserved performance event names.
+- Configure performance switches with `performance` and sampling with
+  `performanceSampleRate`.

@@ -1,6 +1,6 @@
 # Duckpanel Swift
 
-Meets duckpanel contract 1.2. See the [conformance report](docs/conformance/contract-1.2.txt).
+Meets duckpanel contract 1.3. See the [conformance report](docs/conformance/contract-1.3.txt).
 
 The Swift 6 core supports iOS 15, macOS 12, tvOS 15, watchOS 8 and visionOS 1 or later.
 

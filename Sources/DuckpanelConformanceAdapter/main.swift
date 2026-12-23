@@ -4,7 +4,7 @@ import Foundation
 let hello: [String: Any] = [
   "sdk": SDK.name,
   "version": SDK.version,
-  "contract": "1.2",
+  "contract": "1.3",
   "capabilities": [
     "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "dev_environment",
     "device_info", "lifecycle",
@@ -28,6 +28,15 @@ func warning(_ message: String) {
   send(["warning": message])
 }
 
+final class ManualClock: @unchecked Sendable {
+  private let lock = NSLock()
+  private var now = 0.0
+  func read() -> Double { lock.withLock { now } }
+  func advance(_ ms: Double) { lock.withLock { now += ms } }
+}
+
+let clock = ManualClock()
+
 func options(_ input: Object) -> DuckpanelOptions {
   let env = ProcessInfo.processInfo.environment
   var o = DuckpanelOptions()
@@ -35,6 +44,22 @@ func options(_ input: Object) -> DuckpanelOptions {
   o.storageDirectory = URL(
     fileURLWithPath: env["DUCKPANEL_CONFORMANCE_STATE_DIR"]!, isDirectory: true)
   o.logger = warning
+  o.monotonicClock = clock.read
+  if let flags = input["performance"] as? Object {
+    o.performance = .init(
+      appStart: flags["app_start"] as? Bool ?? true,
+      screenLoad: flags["screen_load"] as? Bool ?? true,
+      hangs: flags["hangs"] as? Bool ?? true,
+      frames: flags["frames"] as? Bool ?? true,
+      network: flags["network"] as? Bool ?? true)
+  }
+  if let rate = input["performance_sample_rate"] {
+    if let number = rate as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+      o.performanceSampleRate = number.doubleValue
+    } else {
+      o.performanceSampleRate = .nan
+    }
+  }
   if let n = input["flush_at"] as? Int { o.flushAt = n }
   if let ms = input["flush_interval_ms"] as? Double { o.flushInterval = ms / 1000 }
   if let n = input["max_queued_events"] as? Int { o.maxQueuedEvents = n }
@@ -50,7 +75,9 @@ func options(_ input: Object) -> DuckpanelOptions {
 }
 
 send(["hello": hello])
-let client = DuckpanelClient(logger: warning)
+var key = ""
+var configuration = DuckpanelOptions()
+var client = DuckpanelClient(logger: warning)
 while let line = readLine() {
   guard let args = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? Object,
     let id = args["id"], let cmd = args["cmd"] as? String
@@ -64,7 +91,18 @@ while let line = readLine() {
   switch cmd {
   case "endpoint":
     if let base = Duckpanel.resolveEndpoint(args["endpoint"], warn: warning) { value = base }
-  case "init": client.initialize(projectKey: args["key"] as? String ?? "", options: options(input))
+  case "init":
+    key = args["key"] as? String ?? ""
+    configuration = options(input)
+    client.initialize(projectKey: key, options: configuration)
+  case "clock":
+    clock.advance(args["advance_ms"] as? Double ?? 0)
+    client.checkDue()
+  case "screen": client.screen(args["name"] as? String ?? "")
+  case "route": client.screen(path: args["path"] as? String ?? "")
+  case "route_name": value = Duckpanel.routeName(args["route"] as? String ?? "")
+  case "time": client.time(args["name"] as? String ?? "")
+  case "time_end": client.timeEnd(args["name"] as? String ?? "", properties: props)
   case "track": client.track(args["event"] as? String ?? "", properties: props, ttl: input["ttl"])
   case "identify": client.identify(args["user_id"] as? String ?? "")
   case "set": client.setUserProperties(props)
@@ -81,7 +119,15 @@ while let line = readLine() {
   case "opt_in": client.optIn()
   case "has_opted_out": value = await client.hasOptedOut
   case "capture_error":
-    client.captureError(args["message"] as? String ?? "", context: args["context"] as? Object)
+    let message = args["message"] as? String ?? ""
+    if args["unhandled"] as? Bool == true {
+      let exception = NSException(name: .genericException, reason: message)
+      NSGetUncaughtExceptionHandler()?(exception)
+      client.close()
+      client = Duckpanel.initialize(projectKey: key, options: configuration)
+    } else {
+      client.captureError(message, context: args["context"] as? Object)
+    }
   case "flush", "background", "close": await client.flush()
   case "ttl_days":
     if let time = args["time_ms"] as? Int64, let ttl = TTL(parts: args["ttl"]) {
