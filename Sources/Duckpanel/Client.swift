@@ -12,6 +12,30 @@ public struct DuckpanelOptions {
   public var storageDirectory: URL?
   /// Controls automatic hooks on platforms that provide them. Manual capture stays available.
   public var captureErrors = true
+  /// Automatic performance measurements. Each kind is enabled by default.
+  public struct Performance: Sendable {
+    public var appStart: Bool
+    public var screenLoad: Bool
+    public var hangs: Bool
+    public var frames: Bool
+    public var network: Bool
+
+    public init(
+      appStart: Bool = true, screenLoad: Bool = true, hangs: Bool = true,
+      frames: Bool = true, network: Bool = true
+    ) {
+      self.appStart = appStart
+      self.screenLoad = screenLoad
+      self.hangs = hangs
+      self.frames = frames
+      self.network = network
+    }
+  }
+  /// Selects which automatic performance measurements to collect.
+  public var performance = Performance()
+  /// Fraction of installs measuring screen loads, frames and network activity (0 to 1).
+  /// The same random draw is reused across launches. Nonfinite rates default to 1.
+  public var performanceSampleRate: Double = 1
   public var appVersion: String?
   var bundle = Bundle.main
   var screenSize: @MainActor @Sendable () -> CGSize? = DeviceInfo.screenSize
@@ -120,6 +144,8 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var warn: @Sendable (String) -> Void
   private var settings: Settings?
   private struct Settings: Sendable {
+    let performance: DuckpanelOptions.Performance
+    let sampleRate: Double
     let captureErrors: Bool
     let metadata: [String: String]
     let beforeSend: (@Sendable (Report) -> Report?)?
@@ -179,7 +205,11 @@ public final class DuckpanelClient: @unchecked Sendable {
     metadata["$release"] = o.release
     metadata["$debug_id"] = o.debugID
     metadata["$update_id"] = o.updateID
+    let rate = o.performanceSampleRate
+    if !rate.isFinite { warnings.append("duckpanel: invalid performanceSampleRate, using 1") }
     let config = Settings(
+      performance: o.performance,
+      sampleRate: rate.isFinite ? clamp(rate, 0...1, "performanceSampleRate") : 1,
       captureErrors: captureErrors, metadata: metadata, beforeSend: o.beforeSend,
       ttl: TTL.validate(o.ttl, now: o.clock()) { warnings.append($0) },
       limit: clamp(o.maxQueuedEvents, 100...100000, "maxQueuedEvents"),
@@ -231,6 +261,24 @@ public final class DuckpanelClient: @unchecked Sendable {
     automatic["$screen"] = "\(Int(size.width))x\(Int(size.height))"
   }
 
+  enum PerformanceKind { case appStart, screenLoad, hangs, frames, network }
+
+  func measures(_ kind: PerformanceKind) -> Bool {
+    if DispatchQueue.getSpecific(key: queueKey) == nil {
+      return queue.sync { measures(kind) }
+    }
+    guard let settings, let sample = box.sample, !closed, !optedOut else { return false }
+    let enabled = settings.performance
+    let sampled = sample < settings.sampleRate
+    switch kind {
+    case .appStart: return enabled.appStart
+    case .screenLoad: return enabled.screenLoad && sampled
+    case .hangs: return enabled.hangs
+    case .frames: return enabled.frames && sampled
+    case .network: return enabled.network && sampled
+    }
+  }
+
   private func background() {
     if DispatchQueue.getSpecific(key: queueKey) == nil {
       queue.sync { background() }
@@ -272,6 +320,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     } catch {
       warn("duckpanel: could not read storage, starting empty")
     }
+    if box.sample == nil { box.sample = Double.random(in: 0..<1) }
     optedOut = box.choice ?? defaultOut
     if optedOut { discard() }
     if config.captureErrors && !optedOut {

@@ -14,6 +14,7 @@ struct Outbox {
   var user: String?
   var distinctID: String { user ?? anonymous }
   var choice: Bool?
+  var sample: Double?
   var properties = [String: Any]()
   var rows = [WireEvent]()
   var batches = [Batch]()
@@ -115,6 +116,7 @@ struct Outbox {
           as [String: Any]
       },
     ]
+    state["sample"] = sample
     state["user"] = user
     state["choice"] = choice
     try JSONSerialization.data(withJSONObject: state).write(to: file, options: .atomic)
@@ -133,6 +135,7 @@ struct Outbox {
       let batches = state["batches"] as? [[String: Any]]
     else { throw invalid }
     var box = Outbox()
+    if let sample = state["sample"] as? Double, (0..<1).contains(sample) { box.sample = sample }
     box.dropped = dropped
     box.sequence = state["journal_seq"] as? Int ?? 0
     if state["anonymous"] != nil {
