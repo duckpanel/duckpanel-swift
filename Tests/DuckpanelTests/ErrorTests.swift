@@ -191,6 +191,8 @@ private typealias Props = [String: Any]
     ("/u/3f2a9c1e-8b7d-4c6a-9e5f-1a2b3c4d5e6f/edit", "/u/*/edit"),
     ("/blog/2024/12/my-post", "/blog/*/*/my-post"), ("/level_1", "/level_1"), ("/", "/"),
     ("/abc123abcdef/long_token-12345/abcdefghijklmnop", "/*/*/abcdefghijklmnop"),
+    // IDs are ASCII digits only, as in the other SDKs.
+    ("/orders/\u{661}\u{662}\u{663}", "/orders/\u{661}\u{662}\u{663}"),
   ] {
     #expect(Duckpanel.routeName(path) == expected)
   }

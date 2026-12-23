@@ -68,7 +68,7 @@ public enum Duckpanel {
   /// For apps that route by URL or deep link. Drops the query and fragment and replaces IDs with *.
   public static func routeName(_ path: String) -> String {
     let id =
-      #"^(?:\d+|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|(?=.*\d)[0-9A-Fa-f]{12,}|(?=.*\d)[A-Za-z0-9_-]{16,})\z"#
+      #"^(?:[0-9]+|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|(?=.*\d)[0-9A-Fa-f]{12,}|(?=.*\d)[A-Za-z0-9_-]{16,})\z"#
     return path.unicodeScalars.prefix { $0 != "?" && $0 != "#" }
       .split(separator: "/", omittingEmptySubsequences: false)
       .map {
