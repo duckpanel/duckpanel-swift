@@ -27,6 +27,9 @@ public struct DuckpanelOptions {
   public var beforeSend: (@Sendable ([String: Any]) -> [String: Any]?)?
   public var optOutByDefault = false
   var notificationCenter = NotificationCenter.default
+  package var monotonicClock: @Sendable () -> Double = {
+    Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000
+  }
   var clock: @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
   public var ttl: Any?
   public var logger: @Sendable (String) -> Void = {
@@ -111,6 +114,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
   }
   private var lastEvent: Int64?
+  private var timers: [String: Double] = [:]
   private var automatic = automaticProperties()
   private var optedOut = false
   private var warn: @Sendable (String) -> Void
@@ -125,6 +129,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     let interval: TimeInterval
     let file: URL
     let request: URLRequest
+    let monotonicClock: @Sendable () -> Double
     let clock: @Sendable () -> Int64
   }
   private var session: URLSession?
@@ -180,7 +185,8 @@ public final class DuckpanelClient: @unchecked Sendable {
       limit: clamp(o.maxQueuedEvents, 100...100000, "maxQueuedEvents"),
       size: clamp(o.flushAt, 1...500, "flushAt"),
       interval: clamp(o.flushInterval, 1...600, "flushInterval"),
-      file: Outbox.file(directory: o.storageDirectory, key: key), request: post, clock: o.clock)
+      file: Outbox.file(directory: o.storageDirectory, key: key), request: post,
+      monotonicClock: o.monotonicClock, clock: o.clock)
     let lifecycle = Lifecycle(center: o.notificationCenter) { [weak self] in
       self?.background()
     }
@@ -343,6 +349,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       self.box.choice = out
       self.optedOut = out
       if out {
+        self.timers.removeAll()
         self.discard()
         self.fatalWriter = nil
         if let settings = self.settings {
@@ -399,6 +406,60 @@ public final class DuckpanelClient: @unchecked Sendable {
   /// For apps that route by URL or deep link. Replaces IDs with * and drops the query and fragment.
   public func screen(path: String) {
     screen(Duckpanel.routeName(path))
+  }
+
+  /// Starts a named timer, restarting it if already running. Up to 100 timers can run at once.
+  public func time(_ name: String) {
+    queue.async { [self] in
+      guard ready, !optedOut, let settings else { return }
+      guard (1...255).contains(name.unicodeScalars.count) else {
+        warn("duckpanel: timer name must contain 1 to 255 Unicode scalars")
+        return
+      }
+      if timers[name] != nil {
+        warn("duckpanel: restarting running timer")
+      } else if timers.count >= 100 {
+        warn("duckpanel: already running 100 timers")
+        return
+      }
+      timers[name] = settings.monotonicClock()
+    }
+  }
+
+  /// Stops a timer and records its elapsed milliseconds. Property keys starting with $ are reserved.
+  public func timeEnd(_ name: String, properties: [String: Any] = [:]) {
+    let data =
+      JSONSerialization.isValidJSONObject(properties)
+      ? try? JSONSerialization.data(withJSONObject: properties) : nil
+    queue.async { [self] in
+      guard ready, !optedOut, let settings else { return }
+      guard let start = timers.removeValue(forKey: name) else {
+        warn("duckpanel: timer is not running")
+        return
+      }
+      let duration = (settings.monotonicClock() - start).rounded()
+      guard (0...86_400_000).contains(duration) else {
+        warn("duckpanel: timing outside the 24-hour range")
+        return
+      }
+      guard let data, let props = try? JSONSerialization.jsonObject(with: data) as? Report,
+        !props.keys.contains(where: { $0.hasPrefix("$") })
+      else {
+        warn("duckpanel: invalid timing properties")
+        return
+      }
+      performance("$timing", ["$name": name, "$duration_ms": Int(duration)], properties: props)
+    }
+  }
+
+  private func performance(_ name: String, _ fields: Report, properties: Report = [:]) {
+    var props: Report = [:]
+    for key in ["$platform", "$os", "$os_version", "$app_version", "$device_model"] {
+      props[key] = automatic[key]
+    }
+    if name == "$timing" { props.merge(properties) { _, new in new } }
+    props.merge(fields) { _, new in new }
+    record(name, props, performance: true)
   }
 
   public func track(_ name: String, properties: [String: Any] = [:], ttl: Any? = nil) {
@@ -503,7 +564,7 @@ public final class DuckpanelClient: @unchecked Sendable {
 
   private func record(
     _ name: String, _ properties: [String: Any], time: Int64? = nil, parts: TTL? = nil,
-    supplied: Bool = false, errorCapture: Bool = false
+    supplied: Bool = false, errorCapture: Bool = false, performance: Bool = false
   ) {
     guard let settings, !optedOut else { return }
     let time = time ?? settings.clock()
@@ -516,9 +577,12 @@ public final class DuckpanelClient: @unchecked Sendable {
       }
     }
     let session = lastEvent.map { time - $0 > 1_800_000 } == true ? UUID().uuidString : sessionID
-    var props: Report = errorCapture ? [:] : box.properties
-    for (key, value) in automatic { props[key] = value }
-    props["$session_id"] = session
+    let summary = name == "$frame_stats" || name == "$network_stats"
+    var props: Report = errorCapture || performance ? [:] : box.properties
+    if !performance {
+      for (key, value) in automatic { props[key] = value }
+    }
+    if !summary { props["$session_id"] = session }
     props.merge(properties) { _, new in new }
     if errorCapture {
       guard let fitted = ErrorReports.budget(props, registered: box.properties) else {
@@ -532,12 +596,14 @@ public final class DuckpanelClient: @unchecked Sendable {
         name: name, time: time, distinctID: box.distinctID, props: props, ttlDays: days,
         errorCapture: errorCapture, warn: warn)
     else { return }
-    if !errorCapture {
+    if !errorCapture && !performance {
       errors.track(name, props: properties, time: time)
       if let crumb = errors.trail.last { fatalWriter?.append(crumb) }
     }
-    lastEvent = time
-    sessionID = session
+    if !summary {
+      lastEvent = time
+      sessionID = session
+    }
     box.rows.append(row)
     box.trim(to: settings.limit)
     do {

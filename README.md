@@ -80,6 +80,21 @@ across restarts. Call `client.optIn()` to resume and use
 `await client.hasOptedOut` to read the current choice. To start with collection
 disabled until consent, set `options.optOutByDefault = true` before initialization.
 
+## Custom timings
+
+Measure elapsed time across an operation, even if the device clock changes.
+
+```swift
+client.time("checkout")
+// Complete checkout.
+client.timeEnd("checkout", properties: ["cart": 3])
+```
+
+This sends a `$timing` event with the timer name and duration in milliseconds.
+Use names of 1 to 255 Unicode scalars and property keys that do not start with `$`.
+Starting the same name restarts it. Up to 100 timers can run at once.
+Timings over 24 hours are discarded.
+
 ## Screens
 
 Call `client.screen("Checkout")` to include the current screen and a breadcrumb in error reports.
