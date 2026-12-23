@@ -183,3 +183,71 @@ private typealias Props = [String: Any]
   #expect(data["url"] as? String == "/path" && data["status"] as? Int == 404)
   #expect(data["headers"] == nil && data["body"] == nil)
 }
+
+@Test func screenRoutes() {
+  for (path, expected) in [
+    ("/orders/8841", "/orders/*"), ("/orders/8841?tab=items", "/orders/*"),
+    ("/docs/v1/intro#top", "/docs/v1/intro"), ("/settings/profile", "/settings/profile"),
+    ("/u/3f2a9c1e-8b7d-4c6a-9e5f-1a2b3c4d5e6f/edit", "/u/*/edit"),
+    ("/blog/2024/12/my-post", "/blog/*/*/my-post"), ("/level_1", "/level_1"), ("/", "/"),
+    ("/abc123abcdef/long_token-12345/abcdefghijklmnop", "/*/*/abcdefghijklmnop"),
+  ] {
+    #expect(Duckpanel.routeName(path) == expected)
+  }
+}
+
+@Test func screenReports() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  var o = s.options
+  o.beforeSend = { report in
+    var edited = report
+    edited["$context"] = ["seen": report["$screen_name"] as? String ?? "none"]
+    return edited
+  }
+  let c = Duckpanel.initialize(projectKey: "a+b", options: o)
+  c.captureError("before")
+  c.screen("Order 8841")
+  c.captureError("literal")
+  c.screen(path: "/orders/8841?tab=2")
+  c.captureError("route")
+  await c.flush()
+  c.reset()
+  c.optOut()
+  c.screen("Ignored")
+  c.optIn()
+  c.captureError("after")
+  await c.flush()
+  let reports = try s.events().compactMap { $0["props"] as? Props }
+  try #require(reports.count == 4)
+  #expect(reports[0]["$screen_name"] == nil)
+  for (i, name) in [(1, "Order 8841"), (2, "/orders/*"), (3, "/orders/*")] {
+    #expect(reports[i]["$screen_name"] as? String == name)
+    #expect((reports[i]["$context"] as? Props)?["seen"] as? String == name)
+    let trail = try #require(reports[i]["$trail"] as? [Props])
+    if i == 3 {
+      #expect(trail.isEmpty)
+    } else {
+      #expect(trail.last?["kind"] as? String == "screen")
+      #expect(trail.last?["message"] as? String == name)
+    }
+  }
+}
+
+@Test func screenLimits() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let c = Duckpanel.initialize(projectKey: "a+b", options: s.options)
+  let limit = String(repeating: "e\u{301}", count: 100)
+  c.screen(limit + "a")
+  c.screen("")
+  c.screen(path: limit + "b")
+  c.screen(path: "?empty")
+  c.captureError("limits")
+  await c.flush()
+  let props = try #require(s.events().last?["props"] as? Props)
+  #expect(props["$screen_name"] as? String == limit)
+  let trail = try #require(props["$trail"] as? [Props])
+  #expect(trail.compactMap { $0["message"] as? String } == [limit, limit])
+  #expect(s.messages.count == 4)
+}

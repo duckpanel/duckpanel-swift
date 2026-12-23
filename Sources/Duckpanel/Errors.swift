@@ -74,8 +74,8 @@ struct ErrorReports {
 
   mutating func clear() { trail.removeAll() }
 
-  mutating func track(_ name: String, props: Report, time: Int64) {
-    trail.append(Self.crumb(["t": time, "kind": "event", "message": name, "data": props]))
+  mutating func track(_ name: String, kind: String = "event", props: Report, time: Int64) {
+    trail.append(Self.crumb(["t": time, "kind": kind, "message": name, "data": props]))
     if trail.count > 100 { trail.removeFirst() }
   }
 
@@ -101,7 +101,10 @@ struct ErrorReports {
 
   private static func crumb(_ value: Report) -> Report {
     var message = cut(value["message"] as? String ?? "", 2048)
-    var result: Report = ["t": value["t"] as? Int64 ?? 0, "kind": "event", "message": message]
+    var result: Report = [
+      "t": value["t"] as? Int64 ?? 0,
+      "kind": value["kind"] as? String == "screen" ? "screen" : "event", "message": message,
+    ]
     if let data = value["data"] as? Report, size(data) <= 2048 {
       result["data"] = sanitized(data)
     }

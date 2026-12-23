@@ -80,6 +80,13 @@ across restarts. Call `client.optIn()` to resume and use
 `await client.hasOptedOut` to read the current choice. To start with collection
 disabled until consent, set `options.optOutByDefault = true` before initialization.
 
+## Screens
+
+Call `client.screen("Checkout")` to include the current screen and a breadcrumb in error reports.
+Names are sent as given, so keep IDs out of them. For apps that route by URL or deep link,
+`client.screen(path: "/orders/8841?tab=2")` records `/orders/*`. Use `Duckpanel.routeName(path)`
+to get the same name without changing the current screen.
+
 ## Capture errors and flush
 
 In a Swift `catch` block, call:

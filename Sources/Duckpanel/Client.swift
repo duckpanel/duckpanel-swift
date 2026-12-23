@@ -38,6 +38,18 @@ public struct DuckpanelOptions {
 }
 
 public enum Duckpanel {
+  /// For apps that route by URL or deep link. Drops the query and fragment and replaces IDs with *.
+  public static func routeName(_ path: String) -> String {
+    let id =
+      #"^(?:\d+|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|(?=.*\d)[0-9A-Fa-f]{12,}|(?=.*\d)[A-Za-z0-9_-]{16,})\z"#
+    return path.unicodeScalars.prefix { $0 != "?" && $0 != "#" }
+      .split(separator: "/", omittingEmptySubsequences: false)
+      .map {
+        let segment = String($0)
+        return segment.range(of: id, options: .regularExpression) == nil ? segment : "*"
+      }.joined(separator: "/")
+  }
+
   public static let defaultEndpoint = "https://ingest.duckpanel.io"
 
   package static func resolveEndpoint(_ input: Any?, warn: (String) -> Void) -> String? {
@@ -91,6 +103,7 @@ public final class DuckpanelClient: @unchecked Sendable {
   private let queue = DispatchQueue(label: "duckpanel")
   private let queueKey = DispatchSpecificKey<Bool>()
   private var fatalWriter: FatalWriter?
+  private var currentScreen: String?
   private var errors = ErrorReports()
   private var sessionID = UUID().uuidString {
     didSet {
@@ -365,6 +378,29 @@ public final class DuckpanelClient: @unchecked Sendable {
     track("$add", properties: ["$add": [key: amount]])
   }
   public func register(_ properties: [String: Any]) { submit(nil, properties, nil, nil) }
+  /// Sets the current screen. Names are sent as given, so keep IDs out of them.
+  public func screen(_ name: String) {
+    queue.async { [self] in
+      guard ready, !optedOut, let settings else { return }
+      guard !name.isEmpty else {
+        warn("duckpanel: empty screen name")
+        return
+      }
+      let screen = String(name.unicodeScalars.prefix(200))
+      if screen.utf8.count < name.utf8.count {
+        warn("duckpanel: screen name truncated to 200 Unicode scalars")
+      }
+      currentScreen = screen
+      errors.track(screen, kind: "screen", props: [:], time: settings.clock())
+      if let crumb = errors.trail.last { fatalWriter?.append(crumb) }
+    }
+  }
+
+  /// For apps that route by URL or deep link. Replaces IDs with * and drops the query and fragment.
+  public func screen(path: String) {
+    screen(Duckpanel.routeName(path))
+  }
+
   public func track(_ name: String, properties: [String: Any] = [:], ttl: Any? = nil) {
     submit(name, properties, ttl, nil)
   }
@@ -436,6 +472,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       report["$handled"] = true
       report["$fatal"] = false
       report["$frames"] = frames
+      report["$screen_name"] = currentScreen
       report["$trail"] = errors.trail
       report["$context"] = context
       submit(report, settings: settings)

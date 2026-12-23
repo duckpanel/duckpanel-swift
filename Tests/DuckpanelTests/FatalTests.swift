@@ -14,6 +14,16 @@ import Testing
 }
 
 #if os(macOS)
+  @Test func fatalWithoutScreen() throws {
+    let s = try Server()
+    defer { s.stop() }
+    try FileManager.default.createDirectory(at: s.directory, withIntermediateDirectories: true)
+    let file = Outbox.file(directory: s.directory, key: "a+b")
+    try Data("{}\nFailure\0message\0".utf8).write(to: FatalWriter.path(file))
+    let report = try #require(FatalWriter.recover(file))
+    #expect(report["$screen_name"] == nil)
+  }
+
   nonisolated(unsafe) private var calls = 0
   private final class Crash: NSException, @unchecked Sendable {
     override var callStackSymbols: [String] {
@@ -45,6 +55,8 @@ import Testing
       options.release = "original"
       let client = Duckpanel.initialize(projectKey: "a+b", options: options)
       client.reset()
+      client.screen("Cart")
+      client.screen("Checkout")
       client.identify("user")
       await client.saved()
       NSGetUncaughtExceptionHandler()!(exception)
@@ -79,6 +91,7 @@ import Testing
         props["$error_message"] as? String == "edited" && props["$release"] as? String == "original"
       )
       precondition((props["$trail"] as? [Report])?.last?["message"] as? String == "$identify")
+      precondition(props["$screen_name"] as? String == "Checkout")
       precondition(props["$mechanism"] as? String == "exception")
       let frames = props["$frames"] as! [Report]
       precondition(frames.allSatisfy { $0["line"] == nil && $0["column"] == nil })

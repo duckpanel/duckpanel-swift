@@ -59,9 +59,11 @@ final class FatalWriter {
     report["$mechanism"] = "exception"
     report["$fatal"] = true
     report["$handled"] = false
-    report["$trail"] = crumbs.split(separator: 10).compactMap {
+    let trail: [Report] = crumbs.split(separator: 10).compactMap {
       try? JSONSerialization.jsonObject(with: $0) as? Report
     }
+    report["$trail"] = trail
+    report["$screen_name"] = trail.last { $0["kind"] as? String == "screen" }?["message"]
     let frames = fields.dropFirst(2).dropLast().compactMap {
       frame(String(decoding: $0, as: UTF8.self))
     }
