@@ -370,6 +370,11 @@ public final class DuckpanelClient: @unchecked Sendable {
   }
   func track(_ name: String, at time: Int64, ttl: Any? = nil) { submit(name, [:], ttl, time) }
 
+  private static let reservedNames: Set<String> = [
+    "$error", "$timing", "$app_start", "$screen_load", "$web_vitals", "$hang", "$frame_stats",
+    "$network_stats",
+  ]
+
   private func submit(_ name: String?, _ properties: [String: Any], _ ttl: Any?, _ time: Int64?) {
     let data =
       JSONSerialization.isValidJSONObject(properties)
@@ -386,6 +391,11 @@ public final class DuckpanelClient: @unchecked Sendable {
       guard let name else {
         self.box.properties.merge(props) { _, new in new }
         self.save()
+        return
+      }
+      if Self.reservedNames.contains(name) {
+        let purpose = name == "$error" ? "error capture" : "performance measurement"
+        self.warn("duckpanel: \(name) is reserved for \(purpose)")
         return
       }
       self.record(name, props, time: time, parts: parts, supplied: supplied)

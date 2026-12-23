@@ -171,3 +171,24 @@ extension Server {
   }
   #expect(s.messages == ["duckpanel: more than 255 properties"])
 }
+
+@Test func trackRefusesReservedNames() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let c = DuckpanelClient(logger: s.options.logger)
+  c.initialize(projectKey: "a+b", options: s.options)
+  let names = [
+    "$error", "$timing", "$app_start", "$screen_load", "$web_vitals", "$hang", "$frame_stats",
+    "$network_stats",
+  ]
+  for name in names { c.track(name) }
+  c.track("open")
+  await c.flush()
+  #expect(s.messages.first == "duckpanel: $error is reserved for error capture")
+  #expect(s.messages.count == names.count)
+  for (message, name) in zip(s.messages, names) {
+    #expect(message.hasPrefix("duckpanel: " + name))
+  }
+  let events = try s.events()
+  #expect(events.map { $0["event"] as? String } == ["open"])
+}

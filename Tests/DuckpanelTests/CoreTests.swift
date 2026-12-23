@@ -16,7 +16,8 @@ private let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent
   for url in urls {
     var expected = try #require(
       JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? Object)
-    #expect(expected.removeValue(forKey: "_url") as? String == Wire.path(key: "test"))
+    #expect(expected["_url"] as? String == Wire.path(key: "test"))
+    expected = expected.filter { !$0.key.hasPrefix("_") }
     var sdk = try #require(expected["sdk"] as? Object)
     sdk["name"] = SDK.name
     sdk["version"] = SDK.version
@@ -59,6 +60,7 @@ private let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent
   #expect(!accepts(name + "x"))
   #expect(!accepts(""))
   #expect(!accepts("$error"))
+  #expect(accepts("$timing", ["$name": "load", "$duration_ms": 10]))
   #expect(!accepts(distinct: ""))
   #expect(!accepts(ttl: 0))
   #expect(!accepts(ttl: 3651))
