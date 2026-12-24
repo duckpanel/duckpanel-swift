@@ -79,7 +79,9 @@ private final class TestTime: @unchecked Sendable {
     options.performance = .init(
       appStart: false, screenLoad: false, hangs: false, frames: false, network: false)
   case "rate": options.performanceSampleRate = 0
-  case "switch": options.performance.screenLoad = false
+  case "switch":
+    options.performance.screenLoad = false
+    options.performance.appStart = false
   case "consent": options.optOutByDefault = true
   default: break
   }
@@ -202,3 +204,68 @@ private final class TestTime: @unchecked Sendable {
     #expect(ticks.starts == 1)
   }
 #endif
+
+@MainActor @Test(arguments: ["cold", "prewarm", "late", "missing", "off"])
+func appStarts(mode: String) async throws {
+  guard let active = Measuring.active, let resign = Measuring.resign,
+    let foreground = Measuring.foreground
+  else { return }
+  let server = try Server()
+  defer { server.stop() }
+  let ticks = Ticks()
+  let time = TestTime()
+  let center = NotificationCenter()
+  var options = server.options
+  options.notificationCenter = center
+  options.tickSource = { ticks }
+  options.monotonicClock = { time.read() }
+  options.launch = .init(
+    candidate: mode != "late", prewarmed: mode == "prewarm", start: mode == "missing" ? nil : 100)
+  options.performance.screenLoad = false
+  options.performance.appStart = mode != "off"
+  let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+  defer { client.close() }
+  await settle(client)
+  let measuring = try #require(client.measuring)
+  #expect(ticks.starts == 0)
+  center.post(name: active, object: nil)
+  time.set(912)
+  let tick = ticks.fire
+  tick?()
+  tick?()
+  center.post(name: resign, object: nil)
+  center.post(name: active, object: nil)
+  #expect(ticks.starts == (mode == "cold" ? 1 : 0))
+  center.post(name: resign, object: nil)
+  if let background = Measuring.background { center.post(name: background, object: nil) }
+  time.set(5000)
+  center.post(name: foreground, object: nil)
+  #expect(ticks.fire == nil)
+  center.post(name: active, object: nil)
+  if mode == "off" {
+    #expect(ticks.starts == 0)
+    #expect(measuring.observers.isEmpty)
+    return
+  }
+  time.set(5300)
+  ticks.fire?()
+  #expect(measuring.source == nil)
+  await client.flush()
+  let rows = try server.events()
+  let props = rows.compactMap { $0["props"] as? Report }
+  #expect(rows.allSatisfy { $0["event"] as? String == "$app_start" })
+  #expect(
+    props.compactMap { $0["$start_kind"] as? String }
+      == (mode == "cold" ? ["cold", "warm"] : ["warm"]))
+  #expect(props.compactMap { $0["$duration_ms"] as? Int } == (mode == "cold" ? [812, 300] : [300]))
+  client.optOut()
+  await settle(client)
+  #expect(measuring.observers.isEmpty)
+}
+
+@Test func processStartSanity() throws {
+  let start = try #require(Measuring.processStart())
+  let now = Date().timeIntervalSince1970
+  #expect(start < now)
+  #expect(start > now - 86400)
+}

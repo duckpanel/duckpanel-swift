@@ -55,6 +55,7 @@ public struct DuckpanelOptions {
   public var updateID: String?
   public var beforeSend: (@Sendable ([String: Any]) -> [String: Any]?)?
   public var optOutByDefault = false
+  var launch: Measuring.Launch?
   var tickSource: Measuring.Factory?
   var notificationCenter = NotificationCenter.default
   package var monotonicClock: @Sendable () -> Double = {
@@ -261,10 +262,12 @@ public final class DuckpanelClient: @unchecked Sendable {
       measurementClock = config.monotonicClock
       let center = o.notificationCenter
       let factory = o.tickSource
+      let launch = o.launch
       onMain { [weak self] in
         guard let self else { return }
         self.measuring = Measuring(
-          client: self, center: center, clock: config.monotonicClock, factory: factory)
+          client: self, center: center, clock: config.monotonicClock, factory: factory,
+          launch: launch)
       }
     }
     queue.async { [self, warnings] in
