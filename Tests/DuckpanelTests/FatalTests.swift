@@ -173,6 +173,59 @@ import Testing
     }
   }
 
+  @Test func builtBatchSurvivesCrashRecovery() async {
+    await #expect(processExitsWith: .success) {
+      NSSetUncaughtExceptionHandler { _ in }
+      let server = try Server([503])
+      defer { server.stop() }
+      var options = server.options
+      options.captureErrors = true
+      options.attachOn = .all
+      // Advance past the capture cooldown after the refused request.
+      options.monotonicClock = { server.requests.isEmpty ? 0 : 2000 }
+      options.attachLogs = true
+      options.logSource = { ["line"] }
+      options.attachScreenshot = true
+      options.screenshotSource = CrashShot(hidden: false, mainOnly: false)
+      let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+      client.captureError("handled")
+      await client.flush()
+
+      let file = Outbox.file(directory: server.directory, key: "a+b")
+      let saved = try Outbox.load(file).batches.first!.body
+      precondition(server.requests == [saved])
+      let original = try unpack(saved)
+      let id = original["batch_id"] as! String
+      let error = (original["events"] as! [Report]).first { $0["event"] as? String == "$error" }!
+      let props = error["props"] as! Report
+      precondition(!(props["$attachments"] as! [Report]).isEmpty)
+
+      NSGetUncaughtExceptionHandler()!(Crash(name: .rangeException, reason: "bad index"))
+      client.close()
+      let files = try FileManager.default.contentsOfDirectory(
+        at: file.appendingPathExtension("attachments"), includingPropertiesForKeys: nil)
+      let ids = Set(
+        files.filter { $0.pathExtension != "json" }.map {
+          $0.deletingPathExtension().lastPathComponent
+        })
+      precondition(ids.count == 2)
+
+      let next = Duckpanel.initialize(projectKey: "a+b", options: options)
+      await next.flush()
+      next.close()
+      let requests = server.requests
+      precondition(requests.count == 3 && requests[1] == saved)
+      let recovered = try unpack(requests[2])
+      precondition((recovered["batch_id"] as! String) != id)
+      let crash = (recovered["events"] as! [Report]).first { $0["event"] as? String == "$error" }!
+      let fatal = crash["props"] as! Report
+      precondition(
+        fatal["$fatal"] as? Bool == true && fatal["$error_message"] as? String == "bad index")
+      let attachments = fatal["$attachments"] as! [Report]
+      precondition(Set(attachments.map { $0["id"] as! String }) == ids)
+    }
+  }
+
   @Test func crashAttachments() async {
     await #expect(processExitsWith: .success) {
       NSSetUncaughtExceptionHandler { _ in calls += 1 }
