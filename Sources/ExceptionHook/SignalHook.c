@@ -111,17 +111,31 @@ static void handle(int sig, siginfo_t *info, void *uap) {
     }
     DPSignalsStop();
     const struct sigaction *old = &previous[sig];
-    if (old->sa_handler == SIG_DFL || old->sa_handler == SIG_IGN ||
-        old->sa_sigaction == handle) return;
-    // A later reporter may have saved us before a close and reopen.
-    if (atomic_exchange(&chained, true)) {
-        // Retrying a faulting instruction must not re-enter that reporter.
-        struct sigaction action = { .sa_handler = SIG_DFL };
-        sigaction(sig, &action, NULL);
-        return;
+    // Darwin uses positive SI_USER and SI_QUEUE codes for sent signals.
+    int sent = info && (info->si_code <= 0 || info->si_code == SI_USER ||
+                        info->si_code == SI_QUEUE);
+#if defined(__arm64__)
+    // Darwin can report SEGV_ACCERR or ILL_ILLTRP even for raise().
+    // Exception class 0x15 is SVC64 (a system call), not a hardware fault.
+    const ucontext_t *context = uap;
+    if (context && context->uc_mcontext &&
+        (context->uc_mcontext->__es.__esr >> 26) == 0x15) sent = 1;
+#endif
+    if (old->sa_handler != SIG_DFL && old->sa_handler != SIG_IGN &&
+        old->sa_sigaction != handle) {
+        // A later reporter may have saved us before a close and reopen.
+        if (atomic_exchange(&chained, true)) {
+            // Retrying a faulting instruction must not re-enter that reporter.
+            struct sigaction action = { .sa_handler = SIG_DFL };
+            sigaction(sig, &action, NULL);
+        } else if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig, info, uap);
+        else old->sa_handler(sig);
     }
-    if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig, info, uap);
-    else old->sa_handler(sig);
+    // A sent signal has no faulting instruction to retry. Queue it for return
+    // only if the earlier handler left the default action in place.
+    struct sigaction current;
+    if (sent && !sigaction(sig, NULL, &current) && current.sa_handler == SIG_DFL)
+        raise(sig);
 }
 
 void DPSignalsStop(void) {

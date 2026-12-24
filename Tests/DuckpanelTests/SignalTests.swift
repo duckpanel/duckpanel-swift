@@ -69,6 +69,7 @@
   }
 
   private enum Scenario: String, CaseIterable {
+    case raised, sentTrap, resetDefault
     case segv, abortOnly, exception, previous, later, laterClosed, chain, reopened, reopenedSegv,
       disabled, out,
       closed,
@@ -92,8 +93,8 @@
     setenv("DP_SIGNAL_CASE", scenario.rawValue, 1)
     defer { for key in ["DP_SIGNAL_DIR", "DP_SIGNAL_URL", "DP_SIGNAL_CASE"] { unsetenv(key) } }
     let sig =
-      [.segv, .reopenedSegv].contains(scenario)
-      ? SIGSEGV : scenario.rawValue == "trap" ? SIGTRAP : SIGABRT
+      [.segv, .raised, .resetDefault, .reopenedSegv].contains(scenario)
+      ? SIGSEGV : ["trap", "sentTrap"].contains(scenario.rawValue) ? SIGTRAP : SIGABRT
     await #expect(
       processExitsWith: scenario == .header
         ? .success : .signal(scenario.rawValue == "fault" ? SIGSEGV : sig)
@@ -107,6 +108,14 @@
       o.storageDirectory = dir
       o.captureErrors = mode != .disabled
       if [.previous, .disabled, .out, .closed].contains(mode) { signal(SIGABRT, mark) }
+      if mode == .raised { signal(SIGSEGV, SIG_DFL) }
+      if mode == .sentTrap { signal(SIGTRAP, SIG_DFL) }
+      if mode == .resetDefault {
+        signal(SIGSEGV) { sig in
+          mark(sig)
+          signal(sig, SIG_DFL)
+        }
+      }
       let older = mode == .two ? Duckpanel.initialize(projectKey: "old", options: o) : nil
       await older?.saved()
       let client = Duckpanel.initialize(projectKey: "a+b", options: o)
@@ -119,6 +128,13 @@
           alarm(5)
           DPTestFaultStage()
       #endif
+      case .raised, .resetDefault:
+        _ = await MainActor.run { raise(SIGSEGV) }
+        _exit(10)
+      case .sentTrap:
+        kill(getpid(), SIGTRAP)
+        sleep(2)
+        _exit(11)
       case .segv: crashHere(UnsafeMutablePointer(bitPattern: 8)!)
       #if arch(arm64)
         case .trap: fatalError("x")
@@ -162,7 +178,8 @@
       abort()
     }
     if [
-      .previous, .later, .laterClosed, .chain, .reopened, .reopenedSegv, .disabled, .out, .closed,
+      .resetDefault, .previous, .later, .laterClosed, .chain, .reopened, .reopenedSegv, .disabled,
+      .out, .closed,
     ].contains(
       scenario)
     {
