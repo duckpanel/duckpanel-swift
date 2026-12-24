@@ -223,6 +223,10 @@ private final class Callbacks: NSObject, URLSessionDataDelegate, @unchecked Send
 @Test func networkLifetime() async throws {
   let server = try Server(echo: true)
   defer { server.stop() }
+  // Foundation can retain sessions after successful HTTP requests even without a delegate.
+  let address = server.address
+  server.listener.cancel()
+  for await _ in server.stopped.stream {}
   weak var client: DuckpanelClient?
   weak var used: URLSession?
   func run() async throws -> URLSessionTaskDelegate {
@@ -233,8 +237,14 @@ private final class Callbacks: NSObject, URLSessionDataDelegate, @unchecked Send
     defer { s.finishTasksAndInvalidate() }
     let delegate = w.client.networkDelegate
     #expect(delegate === w.client.networkDelegate)
-    _ = try await s.data(
-      for: URLRequest(url: URL(string: "http://\(server.address)/")!), delegate: delegate)
+    do {
+      _ = try await s.data(
+        for: URLRequest(url: URL(string: "http://\(address)/")!), delegate: delegate)
+      Issue.record("Expected a refused connection")
+    } catch let error as URLError {
+      #expect(error.code == .cannotConnectToHost)
+    }
+    try await w.check(address + "/", failed: 1)
     return delegate
   }
   let retained = try await run()
