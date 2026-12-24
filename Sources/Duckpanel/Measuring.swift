@@ -1,3 +1,4 @@
+import ExceptionHook
 import Foundation
 
 #if os(watchOS)
@@ -143,6 +144,7 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
   #endif
 
   private static var recordedCold = false
+  private let errorMs: Int
   private let watchdogPost: HangWatchdog.Post?
   private var hangsEnabled = false
   private(set) var watchdog: HangWatchdog?
@@ -166,12 +168,14 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
 
   init(
     client: DuckpanelClient, center: NotificationCenter, clock: @escaping @Sendable () -> Double,
-    factory: Factory?, launch: Launch? = nil, watchdogPost: HangWatchdog.Post? = nil
+    factory: Factory?, launch: Launch? = nil, watchdogPost: HangWatchdog.Post? = nil,
+    errorMs: Int = 0
   ) {
     self.client = client
     self.center = center
     self.clock = clock
     self.factory = factory
+    self.errorMs = errorMs
     self.watchdogPost = watchdogPost
     if let launch {
       launchCandidate = launch.candidate
@@ -264,10 +268,17 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
     if hangsEnabled && isActive {
       if watchdog == nil {
         watchdog = HangWatchdog(
-          clock: clock, post: watchdogPost ?? { DispatchQueue.main.async(execute: $0) }
-        ) { [weak client] lag in
-          client?.recordHang(lag)
-        }
+          clock: clock, post: watchdogPost ?? { DispatchQueue.main.async(execute: $0) },
+          errorMs: errorMs,
+          sample: { [weak client] in
+            #if !os(watchOS)
+              var addresses = [UInt](repeating: 0, count: 100)
+              let count = DPSampleMain(&addresses, 100)
+              if count > 0 { client?.holdHang(Array(addresses.prefix(Int(count)))) }
+            #endif
+          },
+          report: { [weak client] lag in client?.recordHang(lag) }
+        )
         watchdog?.start()
       }
     } else {
@@ -277,7 +288,9 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
   }
 
   private func stopWatchdog() {
-    watchdog?.stop()
+    guard let current = watchdog else { return }
+    current.stop()
+    if errorMs > 0 { client?.cancelHang() }
     watchdog = nil
   }
 

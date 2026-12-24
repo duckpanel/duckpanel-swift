@@ -31,10 +31,16 @@ void DPSignalsStart(void);
 void DPSignalsStop(void);
 void DPTestFaultStage(void);
 void DPTestRemoveImage(uintptr_t base);
+#include <mach/mach.h>
+void DPMainCapture(void);
+int DPSampleMain(uintptr_t *out, int max);
+int DPSample(thread_t target, uintptr_t low, uintptr_t high, uintptr_t *out, int max);
+void DPTestSampleFailure(bool fail);
+void DPTestSampleFault(void);
+void DPTestSampleFlags(bool crashing, bool traced);
 #ifndef __swift__
 #include <stdatomic.h>
 #include <pthread.h>
-#include <mach/mach.h>
 extern _Atomic(pthread_t) DPCrashing;
 extern _Atomic(thread_t) DPSuspendedTarget;
 extern atomic_bool DPWritten, DPReading;

@@ -488,3 +488,31 @@ func appStarts(mode: String) async throws {
     #expect(!Measuring.macColdCandidate(appExists: false, hidden: false, windowShown: false))
   }
 #endif
+
+#if os(macOS)
+  @inline(never) private func blockForHang() { Thread.sleep(forTimeInterval: 2.5) }
+
+  @Test func mainThreadHang() async {
+    await #expect(processExitsWith: .success) {
+      let server = try Server()
+      defer { server.stop() }
+      var o = server.options
+      o.watchdogPost = { DispatchQueue.main.async(execute: $0) }
+      let client = Duckpanel.initialize(projectKey: "a+b", options: o)
+      defer { client.close() }
+      await settle(client)
+      await MainActor.run { blockForHang() }
+      await settle(client)
+      await client.flush()
+      let errors = try server.events().filter { $0["event"] as? String == "$error" }
+      guard errors.count == 1, let props = errors.first?["props"] as? Report,
+        props["$error_type"] as? String == "Hang", let frames = props["$frames"] as? [Report],
+        frames.contains(where: { frame in
+          guard let addr = frame["addr"] as? String, let pc = UInt(addr.dropFirst(2), radix: 16)
+          else { return false }
+          return NativeStack.function(at: pc)?.contains("blockForHang") == true
+        })
+      else { exit(1) }
+    }
+  }
+#endif

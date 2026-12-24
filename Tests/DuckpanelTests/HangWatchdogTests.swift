@@ -41,3 +41,24 @@ final class PostedTicks: @unchecked Sendable {
   for _ in 0..<500 where !thread.isFinished { try await Task.sleep(nanoseconds: 10_000_000) }
   #expect(thread.isFinished)
 }
+
+@Test func samplePendingTickOnce() {
+  let time = TestTime()
+  let ticks = PostedTicks()
+  let samples = TestTime()
+  samples.set(0)
+  let dog = HangWatchdog(
+    clock: time.read, post: ticks.post, errorMs: 2000, sample: { samples.set(samples.read() + 1) },
+    report: { _ in })
+  for i in 0..<2 {
+    _ = dog.check()
+    time.set(time.read() + 1999)
+    _ = dog.check()
+    #expect(samples.read() == Double(i))
+    time.set(time.read() + 1)
+    _ = dog.check()
+    _ = dog.check()
+    #expect(samples.read() == Double(i + 1))
+    ticks.drain()
+  }
+}

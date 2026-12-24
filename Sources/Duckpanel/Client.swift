@@ -1,3 +1,4 @@
+import ExceptionHook
 import Foundation
 
 public struct DuckpanelOptions {
@@ -38,6 +39,7 @@ public struct DuckpanelOptions {
   public var performanceSampleRate: Double = 1
   /// Minimum unresponsive time in milliseconds. Values below 250 are raised to 250.
   public var hangThresholdMs = 500
+  public var hangErrorMs = 2000
   /// Receives the original URL, uppercase method and default name. Return nil to omit a request.
   /// Return only a safe label without credentials, query parameters or fragments.
   public var networkName: (@Sendable (_ url: String, _ method: String, _ name: String) -> String?)?
@@ -212,6 +214,8 @@ public final class DuckpanelClient: @unchecked Sendable {
     let base: String
     let networkName: (@Sendable (String, String, String) -> String?)?
     let hangThresholdMs: Int
+    let hangErrorMs: Int
+    var hangFile: URL { file.deletingPathExtension().appendingPathExtension("hang") }
     let sampleRate: Double
     let captureErrors: Bool
     let metadata: [String: String]
@@ -275,10 +279,18 @@ public final class DuckpanelClient: @unchecked Sendable {
     metadata["$update_id"] = o.updateID
     let rate = o.performanceSampleRate
     if !rate.isFinite { warnings.append("duckpanel: invalid performanceSampleRate, using 1") }
+    let threshold = clamp(o.hangThresholdMs, 250...Int.max, "hangThresholdMs")
+    var errorMs = 0
+    #if !os(watchOS)
+      if o.hangErrorMs > 0 && captureErrors && o.performance.hangs {
+        errorMs = clamp(o.hangErrorMs, threshold...Int.max, "hangErrorMs")
+        if Thread.isMainThread { DPMainCapture() }
+      }
+    #endif
     let config = Settings(
       attachments: Attachments(o),
       performance: o.performance, base: base, networkName: o.networkName,
-      hangThresholdMs: clamp(o.hangThresholdMs, 250...Int.max, "hangThresholdMs"),
+      hangThresholdMs: threshold, hangErrorMs: errorMs,
       sampleRate: rate.isFinite ? clamp(rate, 0...1, "performanceSampleRate") : 1,
       captureErrors: captureErrors, metadata: metadata, beforeSend: o.beforeSend,
       ttl: TTL.validate(o.ttl, now: o.clock()) { warnings.append($0) },
@@ -302,7 +314,7 @@ public final class DuckpanelClient: @unchecked Sendable {
         guard let self else { return }
         self.measuring = Measuring(
           client: self, center: center, clock: config.monotonicClock, factory: factory,
-          launch: launch, watchdogPost: watchdogPost)
+          launch: launch, watchdogPost: watchdogPost, errorMs: config.hangErrorMs)
       }
     }
     queue.async { [self, warnings] in
@@ -405,12 +417,55 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
   }
 
+  private var heldHang: Report?
+
+  func holdHang(_ addresses: [UInt]) {
+    queue.async { [self] in
+      guard let settings, settings.hangErrorMs > 0, measures(.hangs) else { return }
+      DPImagesStart()
+      let stack = NativeStack.report(addresses: addresses)
+      guard !stack.frames.isEmpty else { return }
+      var report: Report = settings.metadata
+      report.merge(automatic) { _, new in new }
+      report["$session_id"] = sessionID
+      report["$screen_name"] = currentScreen
+      report["$trail"] = errors.trail
+      report["$error_type"] = "Hang"
+      report["$mechanism"] = "hang"
+      report["$handled"] = false
+      report["$fatal"] = true
+      report["$frames"] = stack.frames
+      report["$modules"] = stack.modules
+      heldHang = report
+      try? JSONSerialization.data(withJSONObject: report).write(
+        to: settings.hangFile, options: .atomic)
+    }
+  }
+
+  func cancelHang() {
+    queue.async { [self] in clearHang() }
+  }
+
+  private func clearHang() {
+    guard heldHang != nil, let settings else { return }
+    heldHang = nil
+    try? FileManager.default.removeItem(at: settings.hangFile)
+  }
+
   package func recordHang(_ ms: Double) {
     guard let now = clockLock.withLock({ measurementClock })?() else { return }
     queue.async { [self] in
+      let report = heldHang
+      clearHang()
       guard let value = duration(ms, .hangs), let settings,
         value >= Double(settings.hangThresholdMs)
       else { return }
+      defer {
+        if var hang = report, ms >= Double(settings.hangErrorMs) {
+          hang["$fatal"] = false
+          _ = submit(hang, settings: settings)
+        }
+      }
       if let lastHang, now - lastHang < 10000 { return }
       lastHang = now
       var fields: Report = ["$duration_ms": value]
@@ -569,13 +624,20 @@ public final class DuckpanelClient: @unchecked Sendable {
     updateMeasuring()
     if optedOut { discard() }
     if config.captureErrors && !optedOut {
-      if let report = FatalWriter.recover(file) { _ = submit(report, settings: config) }
+      if let report = FatalWriter.recover(file) {
+        _ = submit(report, settings: config)
+      } else if config.hangErrorMs > 0, let data = try? Data(contentsOf: config.hangFile),
+        let hang = try? JSONSerialization.jsonObject(with: data) as? Report
+      {
+        _ = submit(hang, settings: config)
+      }
       CrashCapture.clear(file)
       installWriter(config)
     } else {
       CrashCapture.clear(file)
       try? FileManager.default.removeItem(at: FatalWriter.path(file))
     }
+    try? FileManager.default.removeItem(at: config.hangFile)
     box.trim(to: limit)
     sweepAttachments()
     if !box.rows.isEmpty { box.build(size: size) }
@@ -626,6 +688,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       self.box.properties = [:]
       self.sessionID = UUID().uuidString
       self.errors.clear()
+      self.clearHang()
       self.fatalWriter?.clear()
       self.lastEvent = nil
       self.save()
@@ -643,6 +706,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     queue.async {
       guard self.ready else { return }
       self.errors.clear()
+      self.clearHang()
       self.fatalWriter?.clear()
       self.box.choice = out
       self.optedOut = out

@@ -1,3 +1,4 @@
+import ExceptionHook
 import Foundation
 
 final class HangWatchdog: @unchecked Sendable {
@@ -6,13 +7,19 @@ final class HangWatchdog: @unchecked Sendable {
   private let post: Post
   private let report: @Sendable (Double) -> Void
   private let lock = NSLock()
-  private var pending = false
+  private var pending: Double?
+  private var sampled = false
+  private let errorMs: Int
+  private let sample: @Sendable () -> Void
   private var stopped = false
 
   init(
     clock: @escaping @Sendable () -> Double, post: @escaping Post,
+    errorMs: Int = 0, sample: @escaping @Sendable () -> Void = {},
     report: @escaping @Sendable (Double) -> Void
   ) {
+    self.errorMs = errorMs
+    self.sample = sample
     self.clock = clock
     self.post = post
     self.report = report
@@ -39,14 +46,24 @@ final class HangWatchdog: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     if stopped { return 0 }
-    if pending { return interval }
-    pending = true
+    if let pending {
+      if !sampled && errorMs > 0 && clock() - pending >= Double(errorMs) {
+        sampled = true
+        sample()
+      }
+      return interval
+    }
     let postedAt = clock()
+    pending = postedAt
+    sampled = false
     post { [weak self] in
       guard let self else { return }
+      #if !os(watchOS)
+        if self.errorMs > 0 { DPMainCapture() }
+      #endif
       let lag = self.clock() - postedAt
       let active = self.lock.withLock {
-        self.pending = false
+        self.pending = nil
         return !self.stopped
       }
       if active && lag >= 250 { self.report(lag) }
