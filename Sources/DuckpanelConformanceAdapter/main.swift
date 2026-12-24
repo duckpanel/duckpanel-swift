@@ -12,7 +12,7 @@ let hello: [String: Any] = [
   "capabilities": [
     "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "dev_environment",
     "device_info", "lifecycle", "screen_load", "app_start", "frames", "hangs", "network",
-    "screenshot", "masking", "logs",
+    "screenshot", "masking", "logs", "hang_errors", "native_frames", "exit_reasons",
   ],
   "skips": [
     "C-PLAT-5": "The adapter has no host app bundle version.",
@@ -79,8 +79,28 @@ func boolean(_ value: Any?) -> Bool? {
 let source = AttachmentSource()
 let clock = ManualClock()
 
+let stateDirectory = URL(
+  fileURLWithPath: ProcessInfo.processInfo.environment["DUCKPANEL_CONFORMANCE_STATE_DIR"]!,
+  isDirectory: true)
+let exitFile = stateDirectory.appendingPathComponent("last_exit")
+
+func sampleHang(_ client: DuckpanelClient) {
+  precondition(Thread.isMainThread)
+  let done = DispatchSemaphore(value: 0)
+  Task.detached {
+    client.sampleMainHang()
+    await client.saved()
+    done.signal()
+  }
+  done.wait()
+}
+
+@inline(never) func crash(_ pointer: UnsafeMutablePointer<Int>) {
+  pointer.pointee = 1
+  abort()
+}
+
 func options(_ input: Object) -> DuckpanelOptions {
-  let env = ProcessInfo.processInfo.environment
   var o = DuckpanelOptions()
   o.screenshotSource = source
   o.logSource = source.log
@@ -104,8 +124,17 @@ func options(_ input: Object) -> DuckpanelOptions {
     }
   }
   o.rawEndpoint = input["endpoint"]
-  o.storageDirectory = URL(
-    fileURLWithPath: env["DUCKPANEL_CONFORMANCE_STATE_DIR"]!, isDirectory: true)
+  o.storageDirectory = stateDirectory
+  o.exitRecordSource = { _, _ in
+    guard let reason = try? String(contentsOf: exitFile, encoding: .utf8) else { return nil }
+    switch reason {
+    case "anr": return .anr
+    case "oom": return .oom
+    case "oom_probable": return .oomProbable
+    case "exit": return .exit(reason)
+    default: return nil
+    }
+  }
   o.logger = warning
   o.monotonicClock = clock.read
   if let flags = input["performance"] as? Object {
@@ -123,6 +152,7 @@ func options(_ input: Object) -> DuckpanelOptions {
     }
   }
   if let n = input["hang_threshold_ms"] as? Int { o.hangThresholdMs = n }
+  if let n = input["hang_error_ms"] as? Int { o.hangErrorMs = n }
   if let rate = input["performance_sample_rate"] {
     if let number = rate as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
       o.performanceSampleRate = number.doubleValue
@@ -172,7 +202,22 @@ while let line = readLine() {
     client.recordAppStart(
       ms: args["duration_ms"] as? Double ?? .nan, kind: args["kind"] as? String ?? "")
   case "perf_screen": client.recordScreenLoad(args["duration_ms"] as? Double ?? .nan)
-  case "perf_hang": client.recordHang(args["duration_ms"] as? Double ?? .nan)
+  case "perf_hang":
+    let duration = args["duration_ms"] as? Double ?? .nan
+    if configuration.captureErrors && configuration.performance.hangs
+      && configuration.hangErrorMs > 0 && duration >= Double(configuration.hangErrorMs)
+    {
+      sampleHang(client)
+    }
+    if boolean(args["recovers"]) != false { client.recordHang(duration) }
+  case "last_exit":
+    do {
+      try (args["reason"] as? String ?? "").write(to: exitFile, atomically: true, encoding: .utf8)
+    } catch {
+      send(["id": id, "ok": false, "error": error.localizedDescription])
+      continue
+    }
+  case "crash": break
   case "endpoint_name":
     if let name = Duckpanel.endpointName(args["url"] as? String ?? "") { value = name }
   case "perf_calls":
@@ -230,6 +275,12 @@ while let line = readLine() {
     continue
   }
   await client.saved()
+  // Expire the previous run's record even when a crash took precedence.
+  if cmd == "init" { try? FileManager.default.removeItem(at: exitFile) }
   send(["id": id, "ok": true, "value": value])
+  if cmd == "crash" {
+    fflush(nil)
+    crash(UnsafeMutablePointer(bitPattern: 8)!)
+  }
   if cmd == "close" { break }
 }

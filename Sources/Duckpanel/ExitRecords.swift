@@ -2,7 +2,7 @@ import Foundation
 
 package enum ExitRecords {
   package enum Record: Sendable {
-    case oomProbable, anr
+    case oom, oomProbable, anr
     case exit(String)
   }
   package typealias Source = @Sendable (Run?, Bool) -> Record?
@@ -71,10 +71,10 @@ package enum ExitRecords {
     }
     var report = metadata
     switch record {
-    case .oomProbable:
+    case .oom, .oomProbable:
       report["$error_type"] = "OutOfMemory"
       report["$mechanism"] = "oom"
-      report["$probable"] = true
+      if case .oomProbable = record { report["$probable"] = true }
     case .anr:
       report["$error_type"] = "ANR"
       report["$mechanism"] = "anr"

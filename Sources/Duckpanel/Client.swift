@@ -456,6 +456,14 @@ public final class DuckpanelClient: @unchecked Sendable {
 
   private var heldHang: Report?
 
+  package func sampleMainHang() {
+    #if !os(watchOS)
+      var addresses = [UInt](repeating: 0, count: 100)
+      let count = DPSampleMain(&addresses, 100)
+      if count > 0 { holdHang(Array(addresses.prefix(Int(count)))) }
+    #endif
+  }
+
   func holdHang(_ addresses: [UInt]) {
     queue.async { [self] in
       guard let settings, settings.hangErrorMs > 0, measures(.hangs) else { return }

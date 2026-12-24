@@ -70,7 +70,7 @@
   }
 
   @Test(arguments: [
-    "oom", "anr", "exit", "crash", "bad", "emptyBody", "hang", "both", "off", "out",
+    "confirmed", "oom", "anr", "exit", "crash", "bad", "emptyBody", "hang", "both", "off", "out",
   ])
   func exitRecovery(_ mode: String) async throws {
     let server = try Server()
@@ -101,6 +101,7 @@
     }
     o.exitRecordSource = { previous, hasHang in
       if ["crash", "off", "out"].contains(mode) { Issue.record("Unexpected exit read") }
+      if mode == "confirmed" { return .oom }
       if mode == "exit" { return .exit("Killed") }
       if mode == "hang" || mode == "oom" {
         guard let previous else { return nil }
@@ -130,12 +131,17 @@
     #expect(rows.count == 1)
     let props = try #require(rows.first?["props"] as? Report)
     let type =
-      ["crash": "Failure", "hang": "Hang", "exit": "Killed", "oom": "OutOfMemory"][mode] ?? "ANR"
+      [
+        "crash": "Failure", "hang": "Hang", "exit": "Killed", "confirmed": "OutOfMemory",
+        "oom": "OutOfMemory",
+      ][mode] ?? "ANR"
     #expect(props["$error_type"] as? String == type)
     #expect(props["checked"] as? Bool == true)
     #expect(props["$fatal"] as? Bool == true)
     if mode == "crash" || mode == "hang" { return }
-    #expect(props["$mechanism"] as? String == (["oom", "exit"].contains(mode) ? mode : "anr"))
+    #expect(
+      props["$mechanism"] as? String
+        == (["confirmed": "oom", "oom": "oom", "exit": "exit"][mode] ?? "anr"))
     #expect(props["$probable"] as? Bool == (mode == "oom" ? true : nil))
     #expect(props["$screen_name"] as? String == "Home")
     #expect(props["$handled"] as? Bool == false)

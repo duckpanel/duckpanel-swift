@@ -1,4 +1,3 @@
-import ExceptionHook
 import Foundation
 
 #if os(watchOS)
@@ -270,13 +269,7 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
         watchdog = HangWatchdog(
           clock: clock, post: watchdogPost ?? { DispatchQueue.main.async(execute: $0) },
           errorMs: errorMs,
-          sample: { [weak client] in
-            #if !os(watchOS)
-              var addresses = [UInt](repeating: 0, count: 100)
-              let count = DPSampleMain(&addresses, 100)
-              if count > 0 { client?.holdHang(Array(addresses.prefix(Int(count)))) }
-            #endif
-          },
+          sample: { [weak client] in client?.sampleMainHang() },
           report: { [weak client] lag in client?.recordHang(lag) }
         )
         watchdog?.start()
