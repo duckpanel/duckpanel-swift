@@ -58,7 +58,7 @@ final class FatalWriter {
     else { return nil }
     let fields = data.dropFirst(end + 1).split(separator: 0, omittingEmptySubsequences: false)
     guard fields.count >= 3, let crumbs = fields.last else { return nil }
-    let signal = fields[0].isEmpty && fields.count >= 4
+    let signal = fields[0] == Data([0xff]) + Data("SIG".utf8)
     let offset = signal ? 1 : 0
     report["$error_type"] = String(decoding: fields[offset], as: UTF8.self)
     report["$error_message"] = String(decoding: fields[offset + 1], as: UTF8.self)

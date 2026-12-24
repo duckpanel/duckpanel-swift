@@ -5,8 +5,9 @@
   import Testing
   @testable import Duckpanel
 
-  @inline(never) func crashHere() {
-    UnsafeMutablePointer<Int>(bitPattern: 8)!.pointee = 1
+  @inline(never) func crashHere(_ pointer: UnsafeMutablePointer<Int>) {
+    pointer.pointee = 1
+    abort()
   }
 
   nonisolated(unsafe) private var marker: Int32 = -1
@@ -21,8 +22,29 @@
     return result
   }
 
+  @Test func tornSignalRecord() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: FatalWriter.path(file)) }
+    try (Data("{}\n".utf8) + [0xff] + Data("SIG\0SIGSEGV\0Invalid".utf8)).write(
+      to: FatalWriter.path(file))
+    let report = try #require(FatalWriter.recover(file))
+    #expect(report["$mechanism"] as? String == "signal")
+    #expect(report["$error_type"] as? String == "SIGSEGV")
+    #expect((report["$frames"] as? [Report])?.isEmpty == true)
+    #expect((report["$modules"] as? [Report])?.isEmpty == true)
+  }
+
+  @Test func emptyExceptionName() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: FatalWriter.path(file)) }
+    try Data("{}\n\0reason\0frame\0".utf8).write(to: FatalWriter.path(file))
+    let report = try #require(FatalWriter.recover(file))
+    #expect(report["$mechanism"] as? String == "exception")
+  }
+
   private enum Scenario: String, CaseIterable {
-    case segv, abortOnly, exception, previous, later, laterClosed, chain, disabled, out, closed,
+    case segv, abortOnly, exception, previous, later, laterClosed, chain, reopened, disabled, out,
+      closed,
       two, header
     #if DEBUG
       case fault
@@ -68,7 +90,7 @@
           alarm(5)
           DPTestFaultStage()
       #endif
-      case .segv: crashHere()
+      case .segv: crashHere(UnsafeMutablePointer(bitPattern: 8)!)
       #if arch(arm64)
         case .trap: fatalError("x")
       #endif
@@ -76,7 +98,7 @@
       case .later, .laterClosed:
         signal(SIGABRT, mark)
         if mode == .laterClosed { client.close() }
-      case .chain:
+      case .chain, .reopened:
         savedAction = action()
         var next = sigaction()
         next.sa_flags = SA_SIGINFO
@@ -85,6 +107,13 @@
           savedAction.__sigaction_u.__sa_sigaction?(s, i, u)
         }
         sigaction(SIGABRT, &next, nil)
+        if mode == .reopened {
+          client.close()
+          let reopened = Duckpanel.initialize(projectKey: "a+b", options: o)
+          await reopened.saved()
+          alarm(5)
+          withExtendedLifetime(reopened) { abort() }
+        }
       case .out:
         client.optOut()
         await client.saved()
@@ -99,7 +128,9 @@
       }
       abort()
     }
-    if [.previous, .later, .laterClosed, .chain, .disabled, .out, .closed].contains(scenario) {
+    if [.previous, .later, .laterClosed, .chain, .reopened, .disabled, .out, .closed].contains(
+      scenario)
+    {
       #expect(try Data(contentsOf: server.directory.appendingPathComponent("marker")).count > 0)
     }
     if scenario == .two {
@@ -139,7 +170,12 @@
     #expect(props["$error_message"] as? String == "Invalid memory access")
     #expect(props["$screen_name"] as? String == "Play")
     #expect((props["$trail"] as? [Report])?.last?["message"] as? String == "Play")
-    let pointer = unsafeBitCast(crashHere as @convention(c) () -> Void, to: UInt.self)
+    #if arch(arm64)
+      try #require(frames.count >= 3)
+      #expect(frames[1]["addr"] as? String != frames[2]["addr"] as? String)
+    #endif
+    let pointer = unsafeBitCast(
+      crashHere as @convention(c) (UnsafeMutablePointer<Int>) -> Void, to: UInt.self)
     let image = try #require(DPImageAt(DPImageFind(pointer))).pointee
     let id = UUID(uuid: image.uuid).uuidString.lowercased()
     let index = try #require(modules.firstIndex { $0["debug_id"] as? String == id })

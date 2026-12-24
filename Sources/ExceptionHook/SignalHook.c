@@ -13,13 +13,16 @@ _Atomic(thread_t) DPSuspendedTarget;
 atomic_bool DPWritten, DPReading;
 atomic_int DPSignalFD = -1;
 
-#define RECORD(sig, message) [sig] = { "\0" #sig "\0" message, sizeof("\0" #sig "\0" message) }
+// 0xff cannot occur in a UTF-8 exception name.
+#define SIGNAL_MARKER "\xffSIG\0"
+#define RECORD(sig, message) [sig] = { SIGNAL_MARKER #sig "\0" message, sizeof(SIGNAL_MARKER #sig "\0" message) }
 static const struct { const char *data; size_t length; } records[NSIG] = {
     RECORD(SIGSEGV, "Invalid memory access"), RECORD(SIGBUS, "Invalid memory access"),
     RECORD(SIGILL, "Illegal instruction"), RECORD(SIGFPE, "Arithmetic exception"),
     RECORD(SIGTRAP, "Trace or breakpoint trap"), RECORD(SIGABRT, "Abort"),
     RECORD(SIGSYS, "Bad system call")
 };
+static atomic_bool chained;
 static struct sigaction previous[NSIG];
 static uintptr_t addresses[100];
 static const DPImage *modules[50];
@@ -49,10 +52,17 @@ static char *stack(char *p, pthread_t self, ucontext_t *context) {
 #endif
     uintptr_t top = (uintptr_t)pthread_get_stackaddr_np(self);
     uintptr_t low = top - pthread_get_stacksize_np(self);
+#if defined(__arm64__)
+    uintptr_t firstFP = fp;
+#endif
     while (count < 100 && !(fp & 7) && fp >= low && fp < top && top - fp >= 16) {
         const uintptr_t *pair = (const uintptr_t *)fp;
         // Strip return-address authentication bits from saved arm64 pointers.
-        addresses[count++] = pair[1] & 0x0000ffffffffffffULL;
+        uintptr_t address = pair[1] & 0x0000ffffffffffffULL;
+#if defined(__arm64__)
+        if (fp == firstFP && address == addresses[1]) --count;
+#endif
+        addresses[count++] = address;
         if (pair[0] <= fp) break;
         fp = pair[0];
     }
@@ -115,6 +125,8 @@ static void handle(int sig, siginfo_t *info, void *uap) {
     const struct sigaction *old = &previous[sig];
     if (old->sa_handler == SIG_DFL || old->sa_handler == SIG_IGN ||
         old->sa_sigaction == handle) return;
+    // A later reporter may have saved us before a close and reopen.
+    if (atomic_exchange(&chained, true)) return;
     if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig, info, uap);
     else old->sa_handler(sig);
 }
