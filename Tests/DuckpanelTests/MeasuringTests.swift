@@ -14,7 +14,7 @@ import Testing
   func stop() { fire = nil }
 }
 
-private final class TestTime: @unchecked Sendable {
+final class TestTime: @unchecked Sendable {
   let lock = NSLock()
   private var value = 1000.0
   func set(_ time: Double) { lock.withLock { value = time } }
@@ -82,6 +82,7 @@ private final class TestTime: @unchecked Sendable {
       appStart: false, screenLoad: false, hangs: false, frames: false, network: false)
   case "rate": options.performanceSampleRate = 0
   case "switch":
+    options.performance.hangs = false
     options.performance.frames = false
     options.performance.screenLoad = false
     options.performance.appStart = false
@@ -233,6 +234,7 @@ func appStarts(mode: String) async throws {
   options.launch = .init(
     candidate: mode != "late", prewarmed: mode == "prewarm", start: mode == "missing" ? nil : 100)
   options.performance.screenLoad = false
+  options.performance.hangs = false
   options.performance.appStart = mode != "off"
   let client = Duckpanel.initialize(projectKey: "a+b", options: options)
   defer { client.close() }
@@ -289,6 +291,7 @@ func appStarts(mode: String) async throws {
   let center = NotificationCenter()
   var options = server.options
   options.performance.screenLoad = false
+  options.performance.hangs = false
   options.performance.appStart = false
   options.notificationCenter = center
   options.tickSource = { ticks }
@@ -354,3 +357,72 @@ func appStarts(mode: String) async throws {
     Issue.record("No frame summary from display link")
   }
 #endif
+
+@MainActor @Test(arguments: ["on", "disabled", "off", "saved"]) func hangHooks(mode: String)
+  async throws
+{
+  guard let active = Measuring.active, let resign = Measuring.resign else { return }
+  let server = try Server()
+  defer { server.stop() }
+  let ticks = PostedTicks()
+  let time = TestTime()
+  var options = server.options
+  let center = NotificationCenter()
+  options.notificationCenter = center
+  options.monotonicClock = { time.read() }
+  options.performance = .init(
+    appStart: false, screenLoad: mode == "disabled", hangs: mode == "on" || mode == "saved",
+    frames: false, network: false)
+  if mode == "saved" {
+    let first = Duckpanel.initialize(projectKey: "a+b", options: options)
+    first.optOut()
+    await settle(first)
+    first.close()
+  }
+  options.watchdogPost = ticks.post
+  let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+  defer { client.close() }
+  await settle(client)
+  let measuring = try #require(client.measuring)
+  if mode != "on" {
+    center.post(name: active, object: nil)
+    #expect(measuring.watchdog == nil)
+    #expect(ticks.count == 0)
+    if mode != "disabled" { #expect(measuring.observers.isEmpty) }
+    return
+  }
+  let old = try #require(measuring.watchdog)
+  center.post(name: resign, object: nil)
+  #expect(measuring.watchdog == nil)
+  time.set(1600)
+  ticks.drain()
+  _ = old.check()
+  #expect(ticks.count == 0)
+  client.screen("Home")
+  await settle(client)
+  center.post(name: active, object: nil)
+  #expect(ticks.count == 1)
+  time.set(2400)
+  ticks.drain()
+  await client.flush()
+  let rows = try server.events()
+  #expect(rows.compactMap { $0["event"] as? String } == ["$hang"])
+  let props = rows.first?["props"] as? Report
+  #expect(props?["$duration_ms"] as? Int == 800)
+  #expect(props?["$screen_name"] as? String == "Home")
+  if let background = Measuring.background {
+    center.post(name: background, object: nil)
+    #expect(measuring.watchdog == nil)
+    center.post(name: active, object: nil)
+    #expect(measuring.watchdog != nil)
+  }
+  client.optOut()
+  await settle(client)
+  #expect(measuring.watchdog == nil)
+  client.optIn()
+  await settle(client)
+  #expect(measuring.watchdog != nil)
+  client.close()
+  await settle(client)
+  #expect(measuring.watchdog == nil)
+}

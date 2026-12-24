@@ -131,6 +131,9 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
   }
 
   private static var recordedCold = false
+  private let watchdogPost: HangWatchdog.Post?
+  private var hangsEnabled = false
+  private(set) var watchdog: HangWatchdog?
   private var framesEnabled = false
   private var previousFrame: Double?
   private var appEnabled = false
@@ -148,12 +151,13 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
 
   init(
     client: DuckpanelClient, center: NotificationCenter, clock: @escaping @Sendable () -> Double,
-    factory: Factory?, launch: Launch? = nil
+    factory: Factory?, launch: Launch? = nil, watchdogPost: HangWatchdog.Post? = nil
   ) {
     self.client = client
     self.center = center
     self.clock = clock
     self.factory = factory
+    self.watchdogPost = watchdogPost
     if let launch {
       if launch.candidate && !launch.prewarmed { cold = launch.start }
     } else if factory == nil, Self.coldCandidate(),
@@ -165,7 +169,7 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
   }
 
   private func hostActive() -> Bool? {
-    if factory != nil { return true }
+    if factory != nil || watchdogPost != nil { return true }
     #if os(watchOS)
       if #available(watchOS 9, *), Bundle.main.bundleURL.pathExtension == "app" {
         return WKApplication.shared().applicationState == .active
@@ -191,13 +195,17 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
         #endif
       }
     #endif
-    guard screens || starts || frames, let active = initiallyActive ?? hostActive() else {
+    let hangs = kinds.contains(.hangs)
+    guard screens || starts || frames || hangs, let active = initiallyActive ?? hostActive() else {
       close()
       return
     }
-    guard enabled != screens || appEnabled != starts || framesEnabled != frames else { return }
+    guard
+      enabled != screens || appEnabled != starts || framesEnabled != frames || hangsEnabled != hangs
+    else { return }
     if !frames { previousFrame = nil }
     framesEnabled = frames
+    hangsEnabled = hangs
     enabled = screens
     appEnabled = starts
     if !starts {
@@ -214,11 +222,11 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
           })
       }
     }
-    updateTicks()
+    updateHooks()
   }
 
   private func transition(_ name: Notification.Name) {
-    guard enabled == true || appEnabled || framesEnabled else { return }
+    guard enabled == true || appEnabled || framesEnabled || hangsEnabled else { return }
     if name == Self.foreground {
       guard appEnabled else { return }
       cold = nil
@@ -227,7 +235,28 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
       isActive = name == Self.active
       if !isActive { clearPending() }
     }
+    updateHooks()
+  }
+
+  private func updateHooks() {
+    if hangsEnabled && isActive {
+      if watchdog == nil {
+        watchdog = HangWatchdog(
+          clock: clock, post: watchdogPost ?? { DispatchQueue.main.async(execute: $0) }
+        ) { [weak client] lag in
+          client?.recordHang(lag)
+        }
+        watchdog?.start()
+      }
+    } else {
+      stopWatchdog()
+    }
     updateTicks()
+  }
+
+  private func stopWatchdog() {
+    watchdog?.stop()
+    watchdog = nil
   }
 
   func screen(_ start: Double) {
@@ -291,6 +320,8 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
     enabled = false
     appEnabled = false
     framesEnabled = false
+    hangsEnabled = false
+    stopWatchdog()
     clearPending()
     stopTicks()
     for observer in observers { center.removeObserver(observer) }
