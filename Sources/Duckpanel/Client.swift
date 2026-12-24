@@ -145,6 +145,8 @@ private func automaticProperties() -> [String: String] {
 
 // All mutable state belongs to queue. Only immutable snapshots cross into it.
 public final class DuckpanelClient: @unchecked Sendable {
+  private let network = NetworkDelegate()
+  public var networkDelegate: URLSessionTaskDelegate { network }
   private let queue = DispatchQueue(label: "duckpanel")
   private let queueKey = DispatchSpecificKey<Bool>()
   private var fatalWriter: FatalWriter?
@@ -212,6 +214,7 @@ public final class DuckpanelClient: @unchecked Sendable {
   ) {
     warn = logger
     queue.setSpecific(key: queueKey, value: true)
+    network.client = self
   }
 
   public func initialize(projectKey key: String, options o: DuckpanelOptions = .init()) {
