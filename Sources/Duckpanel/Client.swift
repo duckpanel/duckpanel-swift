@@ -55,6 +55,7 @@ public struct DuckpanelOptions {
   public var updateID: String?
   public var beforeSend: (@Sendable ([String: Any]) -> [String: Any]?)?
   public var optOutByDefault = false
+  var tickSource: Measuring.Factory?
   var notificationCenter = NotificationCenter.default
   package var monotonicClock: @Sendable () -> Double = {
     Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000
@@ -155,6 +156,7 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var summaryTimer: DispatchSourceTimer?
   // Publish the clock before asynchronous initialization so callers can timestamp measurements.
   private let clockLock = NSLock()
+  @MainActor private(set) var measuring: Measuring?
   private var measurementClock: (@Sendable () -> Double)?
   private var screenLoads: [Double] = []
   private var lastHang: Double?
@@ -255,7 +257,16 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
     clockLock.lock()
     defer { clockLock.unlock() }
-    if measurementClock == nil { measurementClock = config.monotonicClock }
+    if measurementClock == nil {
+      measurementClock = config.monotonicClock
+      let center = o.notificationCenter
+      let factory = o.tickSource
+      onMain { [weak self] in
+        guard let self else { return }
+        self.measuring = Measuring(
+          client: self, center: center, clock: config.monotonicClock, factory: factory)
+      }
+    }
     queue.async { [self, warnings] in
       guard !self.closed, self.settings == nil else {
         self.warn("duckpanel: already initialized")
@@ -280,6 +291,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
   }
   deinit {
+    if let measuring { onMain { measuring.close() } }
     snapshot?.cancel()
     timer?.cancel()
     session?.invalidateAndCancel()
@@ -474,10 +486,12 @@ public final class DuckpanelClient: @unchecked Sendable {
   public func close() {
     if DispatchQueue.getSpecific(key: queueKey) == nil {
       queue.sync { close() }
+      if Thread.isMainThread { MainActor.assumeIsolated { measuring?.close() } }
       return
     }
     guard !closed else { return }
     closed = true
+    DispatchQueue.main.async { [weak self] in self?.measuring?.close() }
     endWindow()
     fatalWriter = nil
     lifecycle = nil
@@ -505,6 +519,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
     if box.sample == nil { box.sample = Double.random(in: 0..<1) }
     optedOut = box.choice ?? defaultOut
+    updateMeasuring()
     if optedOut { discard() }
     if config.captureErrors && !optedOut {
       if let report = FatalWriter.recover(file) { submit(report, settings: config) }
@@ -580,6 +595,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       self.fatalWriter?.clear()
       self.box.choice = out
       self.optedOut = out
+      self.updateMeasuring()
       if out {
         self.endWindow()
         self.timers.removeAll()
@@ -618,8 +634,15 @@ public final class DuckpanelClient: @unchecked Sendable {
     track("$add", properties: ["$add": [key: amount]])
   }
   public func register(_ properties: [String: Any]) { submit(nil, properties, nil, nil) }
+  private func updateMeasuring() {
+    let kinds = Set(
+      [PerformanceKind.appStart, .screenLoad, .frames, .hangs].filter { measures($0) })
+    DispatchQueue.main.async { [weak self] in self?.measuring?.update(kinds) }
+  }
+
   /// Sets the current screen. Names are sent as given, so keep IDs out of them.
   public func screen(_ name: String) {
+    let start = name.isEmpty ? nil : clockLock.withLock { measurementClock }?()
     queue.async { [self] in
       guard ready, !optedOut, let settings else { return }
       guard !name.isEmpty else {
@@ -634,6 +657,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       errors.track(screen, kind: "screen", props: [:], time: settings.clock())
       if let crumb = errors.trail.last { fatalWriter?.append(crumb) }
     }
+    if let start { onMain { [weak self] in self?.measuring?.screen(start) } }
   }
 
   /// For apps that route by URL or deep link. Replaces IDs with * and drops the query and fragment.

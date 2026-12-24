@@ -11,7 +11,7 @@ let hello: [String: Any] = [
   "contract": "1.3",
   "capabilities": [
     "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "dev_environment",
-    "device_info", "lifecycle",
+    "device_info", "lifecycle", "screen_load",
   ],
   "skips": [
     "C-PLAT-5": "The adapter has no host app bundle version.",

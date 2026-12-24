@@ -1,0 +1,158 @@
+import Foundation
+import Testing
+
+@testable import Duckpanel
+
+@MainActor private final class Ticks: TickSource {
+  var fire: (() -> Void)?
+  var starts = 0
+  func start(_ tick: @escaping () -> Void) {
+    starts += 1
+    fire = tick
+  }
+  func stop() { fire = nil }
+}
+
+private final class TestTime: @unchecked Sendable {
+  let lock = NSLock()
+  private var value = 1000.0
+  func set(_ time: Double) { lock.withLock { value = time } }
+  func read() -> Double { lock.withLock { value } }
+}
+
+@MainActor private func settle(_ client: DuckpanelClient) async {
+  await client.saved()
+  await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() }
+  }
+}
+
+@MainActor @Test(arguments: [false, true]) func nextScreenTick(replace: Bool) async throws {
+  let server = try Server()
+  defer { server.stop() }
+  let ticks = Ticks()
+  let time = TestTime()
+  var options = server.options
+  options.tickSource = { ticks }
+  options.notificationCenter = NotificationCenter()
+  options.monotonicClock = { time.read() }
+  let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+  defer { client.close() }
+  await settle(client)
+  client.screen("")
+  #expect(ticks.starts == 0)
+  if replace {
+    client.screen("First")
+    time.set(1100)
+  }
+  client.screen("Home")
+  time.set(replace ? 1340 : 1240)
+  ticks.fire?()
+  #expect(ticks.fire == nil)
+  if let resign = Measuring.resign {
+    options.notificationCenter.post(name: resign, object: nil)
+    client.screen("Inactive")
+    #expect(ticks.starts == 1)
+  }
+  await client.flush()
+  let rows = try server.events()
+  #expect(rows.count == 1)
+  #expect(rows.first?["event"] as? String == "$screen_load")
+  let props = rows.first?["props"] as? Report
+  #expect(props?["$screen_name"] as? String == "Home")
+  #expect(props?["$duration_ms"] as? Int == 240)
+}
+
+@MainActor @Test(arguments: ["off", "rate", "switch", "consent", "close"]) func idleScreenHooks(
+  mode: String
+) async throws {
+  let server = try Server()
+  defer { server.stop() }
+  let ticks = Ticks()
+  var options = server.options
+  options.notificationCenter = NotificationCenter()
+  options.tickSource = { ticks }
+  switch mode {
+  case "off":
+    options.performance = .init(
+      appStart: false, screenLoad: false, hangs: false, frames: false, network: false)
+  case "rate": options.performanceSampleRate = 0
+  case "switch": options.performance.screenLoad = false
+  case "consent": options.optOutByDefault = true
+  default: break
+  }
+  let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+  defer { client.close() }
+  await settle(client)
+  let measuring = try #require(client.measuring)
+  if mode == "close" {
+    client.screen("Pending")
+    #expect(ticks.fire != nil)
+    client.close()
+    await settle(client)
+  }
+  if let active = Measuring.active { options.notificationCenter.post(name: active, object: nil) }
+  client.screen("Off")
+  #expect(ticks.starts == (mode == "close" ? 1 : 0))
+  #expect(ticks.fire == nil)
+  #expect(measuring.source == nil)
+  #expect(measuring.observers.isEmpty)
+  if mode == "consent" {
+    client.optIn()
+    await settle(client)
+    client.screen("On")
+    #expect(ticks.fire != nil)
+    client.optOut()
+    await settle(client)
+    #expect(ticks.fire == nil)
+    #expect(measuring.observers.isEmpty)
+  }
+}
+
+@MainActor @Test func blockedScreenQueue() async throws {
+  let server = try Server()
+  defer { server.stop() }
+  let ticks = Ticks()
+  let release = DispatchSemaphore(value: 0)
+  let (entered, signal) = AsyncStream<Void>.makeStream()
+  var options = server.options
+  options.tickSource = { ticks }
+  options.beforeSend = { _ in
+    signal.finish()
+    release.wait()
+    return nil
+  }
+  let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+  defer { client.close() }
+  await settle(client)
+  DispatchQueue.global().async { client.captureError("blocked") }
+  for await _ in entered {}
+  client.screen("Home")
+  ticks.fire?()
+  release.signal()
+  await client.flush()
+  #expect(try server.events().compactMap { $0["event"] as? String } == ["$screen_load"])
+}
+
+@MainActor private func checkSource(_ source: @escaping @MainActor @Sendable () -> TickSource)
+  async throws
+{
+  let server = try Server()
+  defer { server.stop() }
+  var options = server.options
+  options.tickSource = source
+  let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+  defer { client.close() }
+  await settle(client)
+  client.screen("Home")
+  let deadline = DispatchTime.now() + 10
+  while client.measuring?.source != nil && DispatchTime.now() < deadline {
+    try await Task.sleep(nanoseconds: 10_000_000)
+  }
+  await client.flush()
+  #expect(try server.events().compactMap { $0["event"] as? String } == ["$screen_load"])
+}
+
+@MainActor @Test func nextTurnLoad() async throws { try await checkSource { NextTurn() } }
+#if canImport(UIKit) && !os(watchOS)
+  @MainActor @Test func displayLinkLoad() async throws { try await checkSource { DisplayTicks() } }
+#endif
