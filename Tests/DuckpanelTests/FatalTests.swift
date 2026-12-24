@@ -46,7 +46,16 @@ import Testing
       case .requestedExit:
         exit(0)
       case .interrupt:
-        raise(SIGINT)
+        var interrupts = sigset_t()
+        sigemptyset(&interrupts)
+        sigaddset(&interrupts, SIGINT)
+        // The exit-test child must not inherit an ignored or blocked SIGINT.
+        // Retry if raise unexpectedly returns.
+        for _ in 0..<100 {
+          signal(SIGINT, SIG_DFL)
+          pthread_sigmask(SIG_UNBLOCK, &interrupts, nil)
+          raise(SIGINT)
+        }
       case .cancellation:
         let task = Task { throw CancellationError() }
         _ = await task.result
