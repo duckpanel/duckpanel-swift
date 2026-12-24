@@ -84,24 +84,15 @@ int DPSample(thread_t target, uintptr_t low, uintptr_t high, uintptr_t *out, int
     if (thread_get_state(target, flavor, (thread_state_t)&state, &size) != KERN_SUCCESS)
         goto resume;
 #if defined(__arm64__)
-    out[count++] = __darwin_arm_thread_state64_get_pc(state);
-    if (count < max) out[count++] = __darwin_arm_thread_state64_get_lr(state);
+    uintptr_t pc = __darwin_arm_thread_state64_get_pc(state);
+    uintptr_t lr = __darwin_arm_thread_state64_get_lr(state);
     uintptr_t fp = __darwin_arm_thread_state64_get_fp(state);
-    uintptr_t first = fp;
 #else
-    out[count++] = state.__rip;
+    uintptr_t pc = state.__rip;
+    uintptr_t lr = pc; // x86 has no link register.
     uintptr_t fp = state.__rbp;
 #endif
-    while (count < max && !(fp & 7) && fp >= low && fp < high && high - fp >= 16) {
-        const uintptr_t *pair = (const uintptr_t *)fp;
-        uintptr_t addr = pair[1] & 0x0000ffffffffffffULL;
-#if defined(__arm64__)
-        if (fp == first && addr == out[1]) --count;
-#endif
-        out[count++] = addr;
-        if (pair[0] <= fp) break;
-        fp = pair[0];
-    }
+    count = DPStackFrames(pc, lr, fp, low, high, out, max);
 resume:
     if (atomic_exchange(&DPSuspendedTarget, MACH_PORT_NULL)) thread_resume(target);
     return count;

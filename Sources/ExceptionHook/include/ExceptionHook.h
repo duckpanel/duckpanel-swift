@@ -48,4 +48,26 @@ extern atomic_bool DPWritten, DPReading;
 extern atomic_int DPSignalFD;
 char *DPSignalCrumbs(int fd, char *out);
 #endif
+
+// Both callers can run while another thread holds locks. Only read the bounded
+// frame chain and write into caller-provided storage.
+static inline int DPStackFrames(uintptr_t pc, uintptr_t lr, uintptr_t fp, uintptr_t low,
+                                uintptr_t high, uintptr_t *out, int max) {
+    if (max <= 0) return 0;
+    const uintptr_t mask = 0x0000ffffffffffffULL;
+    int count = 0;
+    out[count++] = pc & mask;
+    lr &= mask;
+    // A call immediately before a trap leaves LR pointing at the trap itself.
+    if (count < max && lr != out[0]) out[count++] = lr;
+    const uintptr_t first = fp;
+    while (count < max && !(fp & 7) && fp >= low && fp < high && high - fp >= 16) {
+        const uintptr_t *pair = (const uintptr_t *)fp;
+        uintptr_t addr = pair[1] & mask;
+        if (fp != first || count == 1 || addr != lr) out[count++] = addr;
+        if (pair[0] <= fp) break;
+        fp = pair[0];
+    }
+    return count;
+}
 #endif

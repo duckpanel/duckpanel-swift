@@ -42,30 +42,18 @@ static char *stack(char *p, pthread_t self, ucontext_t *context) {
     unsigned count = 0, used = 0;
     if (!context || !context->uc_mcontext) return p;
     const mcontext_t mc = context->uc_mcontext;
-#if defined(__arm64__)
-    addresses[count++] = __darwin_arm_thread_state64_get_pc(mc->__ss);
-    addresses[count++] = __darwin_arm_thread_state64_get_lr(mc->__ss);
-    uintptr_t fp = __darwin_arm_thread_state64_get_fp(mc->__ss);
-#else
-    addresses[count++] = mc->__ss.__rip;
-    uintptr_t fp = mc->__ss.__rbp;
-#endif
     uintptr_t top = (uintptr_t)pthread_get_stackaddr_np(self);
     uintptr_t low = top - pthread_get_stacksize_np(self);
 #if defined(__arm64__)
-    uintptr_t firstFP = fp;
+    uintptr_t pc = __darwin_arm_thread_state64_get_pc(mc->__ss);
+    uintptr_t lr = __darwin_arm_thread_state64_get_lr(mc->__ss);
+    uintptr_t fp = __darwin_arm_thread_state64_get_fp(mc->__ss);
+#else
+    uintptr_t pc = mc->__ss.__rip;
+    uintptr_t lr = pc; // x86 has no link register.
+    uintptr_t fp = mc->__ss.__rbp;
 #endif
-    while (count < 100 && !(fp & 7) && fp >= low && fp < top && top - fp >= 16) {
-        const uintptr_t *pair = (const uintptr_t *)fp;
-        // Strip return-address authentication bits from saved arm64 pointers.
-        uintptr_t address = pair[1] & 0x0000ffffffffffffULL;
-#if defined(__arm64__)
-        if (fp == firstFP && address == addresses[1]) --count;
-#endif
-        addresses[count++] = address;
-        if (pair[0] <= fp) break;
-        fp = pair[0];
-    }
+    count = DPStackFrames(pc, lr, fp, low, top, addresses, 100);
     for (unsigned i = 0; i < count; ++i) {
         const DPImage *image = DPImageAt(DPImageFind(addresses[i]));
         if (!image) continue;

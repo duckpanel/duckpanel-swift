@@ -13,6 +13,21 @@
       (0..<DPImageCount()).compactMap { DPImageAt($0)?.pointee.base }
     }
 
+    @Test func arm64Stack() {
+      let chain: [UInt] = [0, 0xABCD_0000_0000_2000]
+      func stack(lr: UInt) -> [UInt] {
+        chain.withUnsafeBufferPointer { buffer in
+          let fp = UInt(bitPattern: buffer.baseAddress)
+          var frames = [UInt](repeating: 0, count: 3)
+          let count = DPStackFrames(0xABCD_0000_0000_1000, lr, fp, fp, fp + 16, &frames, 3)
+          return Array(frames.prefix(Int(count)))
+        }
+      }
+      #expect(stack(lr: 0x1000) == [0x1000, 0x2000])
+      #expect(stack(lr: 0xDEAD_0000_0000_2000) == [0x1000, 0x2000])
+      #expect(stack(lr: 0x3000) == [0x1000, 0x3000, 0x2000])
+    }
+
     @Test func images() throws {
       let header = try #require(_dyld_get_image_header(0))
       var pointer = UnsafeRawPointer(header) + MemoryLayout<mach_header_64>.size
