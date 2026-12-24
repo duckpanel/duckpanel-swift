@@ -60,7 +60,11 @@ public struct DuckpanelOptions {
   public var noScreenshotOn: [String] = []
   public var mask = true
   public var beforeAttachment: (@Sendable (inout AttachmentInfo) throws -> Bool)?
-  package var screenshotSource: (any ScreenshotSource)?
+  #if os(watchOS)
+    package var screenshotSource: (any ScreenshotSource)?
+  #else
+    package var screenshotSource: (any ScreenshotSource)? = Screenshot()
+  #endif
   package var logSource: (@Sendable () -> [String])? = { readLog() }
   public var optOutByDefault = false
   var launch: Measuring.Launch?
