@@ -68,8 +68,30 @@
     }
   }
 
+  @Test func mainAlternateStack() async {
+    await #expect(processExitsWith: .success) {
+      let server = try Server()
+      defer { server.stop() }
+      var options = server.options
+      options.captureErrors = true
+      await MainActor.run {
+        guard pthread_main_np() == 1 else { _exit(10) }
+        let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+        defer { client.close() }
+        var current = stack_t()
+        guard sigaltstack(nil, &current) == 0 else { _exit(11) }
+        guard current.ss_flags & SS_DISABLE == 0 else { _exit(12) }
+      }
+    }
+  }
+
+  @inline(never) private func recurse(_ depth: Int) -> Int {
+    if depth == 0 { return 0 }
+    return recurse(depth - 1) + depth
+  }
+
   private enum Scenario: String, CaseIterable {
-    case raised, sentTrap, resetDefault
+    case overflow, raised, sentTrap, resetDefault
     case segv, abortOnly, exception, previous, later, laterClosed, chain, reopened, reopenedSegv,
       disabled, out,
       closed,
@@ -95,9 +117,11 @@
     let sig =
       [.segv, .raised, .resetDefault, .reopenedSegv].contains(scenario)
       ? SIGSEGV : ["trap", "sentTrap"].contains(scenario.rawValue) ? SIGTRAP : SIGABRT
-    await #expect(
-      processExitsWith: scenario == .header
-        ? .success : .signal(scenario.rawValue == "fault" ? SIGSEGV : sig)
+    let result = await #expect(
+      processExitsWith: scenario == .overflow
+        ? .failure
+        : scenario == .header
+          ? .success : .signal(scenario.rawValue == "fault" ? SIGSEGV : sig)
     ) {
       let env = ProcessInfo.processInfo.environment
       let mode = Scenario(rawValue: env["DP_SIGNAL_CASE"]!)!
@@ -114,6 +138,22 @@
         signal(SIGSEGV) { sig in
           mark(sig)
           signal(sig, SIG_DFL)
+        }
+      }
+      if mode == .overflow {
+        return await MainActor.run {
+          guard pthread_main_np() == 1 else { _exit(10) }
+          let client = Duckpanel.initialize(projectKey: "a+b", options: o)
+          // Wait for the writer without letting the main queue drain.
+          let ready = DispatchSemaphore(value: 0)
+          Task.detached {
+            await client.saved()
+            ready.signal()
+          }
+          guard ready.wait(timeout: .now() + 10) == .success else { _exit(11) }
+          withExtendedLifetime(client) {
+            _exit(Int32(truncatingIfNeeded: recurse(10_000_000)))
+          }
         }
       }
       let older = mode == .two ? Duckpanel.initialize(projectKey: "old", options: o) : nil
@@ -210,6 +250,12 @@
     #expect(props["$mechanism"] as? String == "signal")
     #expect(props["$fatal"] as? Bool == true)
     #expect(props["$handled"] as? Bool == false)
+    if scenario == .overflow {
+      let status = result?.exitStatus
+      #expect(status == .signal(SIGSEGV) || status == .signal(SIGBUS))
+      #expect(props["$error_type"] as? String == (status == .signal(SIGBUS) ? "SIGBUS" : "SIGSEGV"))
+      return
+    }
     #expect(
       props["$error_type"] as? String
         == (sig == SIGSEGV ? "SIGSEGV" : sig == SIGTRAP ? "SIGTRAP" : "SIGABRT"))

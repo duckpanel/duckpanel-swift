@@ -297,6 +297,10 @@ public final class DuckpanelClient: @unchecked Sendable {
     let needsScreen = !Thread.isMainThread
     let logger = o.logger
     let captureErrors = o.captureErrors
+    #if !os(tvOS) && !os(watchOS)
+      // The writer installs handlers on the client queue. Main may stay busy after launch.
+      if captureErrors { DPPrepareMainStack() }
+    #endif
     let defaultOut = o.optOutByDefault
     let timeout = o.requestTimeout
     var warnings = [String]()

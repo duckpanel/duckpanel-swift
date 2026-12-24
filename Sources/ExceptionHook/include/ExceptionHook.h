@@ -27,6 +27,9 @@ int DPImageFind(uintptr_t addr);
 
 #include <TargetConditionals.h>
 #if !TARGET_OS_WATCH
+#if !TARGET_OS_TV
+void DPPrepareMainStack(void);
+#endif
 void DPSignalsStart(void);
 void DPSignalsStop(void);
 void DPTestFaultStage(void);

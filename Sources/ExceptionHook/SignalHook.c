@@ -146,17 +146,26 @@ void DPSignalsStop(void) {
     }
 }
 
+#if !TARGET_OS_TV
+static void installAlternateStack(void) {
+    static char alternate[64 * 1024] __attribute__((aligned(16)));
+    stack_t stack = { .ss_sp = alternate, .ss_size = sizeof(alternate) };
+    stack_t existing;
+    if (!sigaltstack(NULL, &existing) && (existing.ss_flags & SS_DISABLE))
+        sigaltstack(&stack, NULL);
+}
+
+void DPPrepareMainStack(void) {
+    if (pthread_main_np() == 1) installAlternateStack();
+}
+#endif
+
 void DPSignalsStart(void) {
     atomic_store(&chained, false);
     DPImagesStart();
 #if !TARGET_OS_TV
-    static char alternate[64 * 1024] __attribute__((aligned(16)));
-    dispatch_async(dispatch_get_main_queue(), ^{
-        stack_t stack = { .ss_sp = alternate, .ss_size = sizeof(alternate) };
-        stack_t existing;
-        if (!sigaltstack(NULL, &existing) && (existing.ss_flags & SS_DISABLE))
-            sigaltstack(&stack, NULL);
-    });
+    if (pthread_main_np() == 1) installAlternateStack();
+    else dispatch_async(dispatch_get_main_queue(), ^{ installAlternateStack(); });
 #endif
     struct sigaction action = { .sa_flags = SA_SIGINFO | SA_ONSTACK };
     action.sa_sigaction = handle;
