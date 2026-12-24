@@ -87,7 +87,7 @@ private final class PerformanceClock: @unchecked Sendable {
   var o = s.options
   o.monotonicClock = clock.read
   o.flushAt = 500
-  let c = Duckpanel.initialize(projectKey: "key", options: o)
+  let c = Duckpanel.initialize(projectKey: "a+b", options: o)
   defer { c.close() }
   c.register(["plan": "pro"])
   c.recordAppStart(ms: 812.4, kind: "cold")
@@ -128,7 +128,7 @@ private final class PerformanceClock: @unchecked Sendable {
   var o = s.options
   #expect(o.hangThresholdMs == 500)
   o.monotonicClock = clock.read
-  let c = Duckpanel.initialize(projectKey: "key", options: o)
+  let c = Duckpanel.initialize(projectKey: "a+b", options: o)
   defer { c.close() }
   c.recordHang(-5)
   c.recordHang(499)
@@ -158,7 +158,7 @@ private final class PerformanceClock: @unchecked Sendable {
       o.performance = .init(appStart: false, screenLoad: false, hangs: false)
     }
     if mode == "sampledOut" { o.performanceSampleRate = 0 }
-    let c = Duckpanel.initialize(projectKey: "key", options: o)
+    let c = Duckpanel.initialize(projectKey: "a+b", options: o)
     defer { c.close() }
     if mode == "out" { c.optOut() }
     c.recordHang(249)
