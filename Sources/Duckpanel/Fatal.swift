@@ -106,7 +106,8 @@ final class CrashCapture: @unchecked Sendable {
   private let sources: Attachments
   private let file: URL
   private let lock = NSLock()
-  private var plan: (screen: String?, count: Int, bytes: Int, generation: Int)?
+  private typealias Plan = (screen: String?, count: Int, bytes: Int, generation: Int)
+  private var plan: Plan?
   init(_ sources: Attachments, file: URL, key: DispatchSpecificKey<Bool>) {
     self.sources = sources
     self.file = file
@@ -123,9 +124,25 @@ final class CrashCapture: @unchecked Sendable {
   func run(_ name: String) {
     guard DispatchQueue.getSpecific(key: key) == nil else { return }
     let deadline = DispatchTime.now() + 3
+    var inline: (Plan, Attachments.Shot)?
+    if Thread.isMainThread {
+      guard lock.try() else { return }
+      let current = plan
+      lock.unlock()
+      guard let current, Attachments.hasRoom(count: current.count, bytes: current.bytes),
+        DispatchTime.now() < deadline
+      else { return }
+      // Main cannot service a worker hop while waiting. The inline render cannot
+      // be interrupted, but the layer walk is bounded by the 20,000-layer cap.
+      let info = AttachmentInfo(
+        kind: .screenshot, screenName: current.screen, errorType: name, handled: false, fatal: true,
+        lines: [])
+      DPAttempt { inline = (current, .rendered(self.sources.picture(info))) }
+      guard inline != nil, DPCancelled() == 0, DispatchTime.now() < deadline else { return }
+    }
     let done = DispatchSemaphore(value: 0)
-    Thread.detachNewThread { [self] in
-      DPAttempt { self.save(name, deadline: deadline) }
+    Thread.detachNewThread { [self, inline] in
+      DPAttempt { self.save(name, deadline: deadline, inline: inline) }
       done.signal()
     }
     _ = done.wait(timeout: deadline)
@@ -138,15 +155,16 @@ final class CrashCapture: @unchecked Sendable {
     var suffix: String { kind == "log" ? "log" : "jpg" }
   }
 
-  private func save(_ name: String, deadline: DispatchTime) {
+  private func save(_ name: String, deadline: DispatchTime, inline: (Plan, Attachments.Shot)?) {
     func cancelled() -> Bool { DispatchTime.now() >= deadline || DPCancelled() != 0 }
-    guard let snapshot = lock.withLock({ plan }), !cancelled(),
+    guard let snapshot = inline?.0 ?? lock.withLock({ plan }), !cancelled(),
       Attachments.hasRoom(count: snapshot.count, bytes: snapshot.bytes)
     else { return }
     var report: Report = ["$handled": false, "$fatal": true, "$error_type": name]
     report["$screen_name"] = snapshot.screen
     let items = sources.collect(
-      report, count: snapshot.count, bytes: snapshot.bytes, cancelled: cancelled)
+      report, count: snapshot.count, bytes: snapshot.bytes, shot: inline?.1 ?? .pending,
+      cancelled: cancelled)
     guard !items.isEmpty, !cancelled() else { return }
     let fm = FileManager.default
     // Publish the entire directory together, so even a partially written pair is invisible.

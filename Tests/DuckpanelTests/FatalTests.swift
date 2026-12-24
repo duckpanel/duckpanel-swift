@@ -161,10 +161,15 @@ import Testing
 #if os(macOS)
   private struct CrashShot: ScreenshotSource {
     let hidden: Bool
+    let mainOnly: Bool
     func blocked(deadline: DispatchTime) -> Bool { hidden }
     func capture(mask: Bool, deadline: DispatchTime) -> Picture? {
       precondition(mask)
-      return Picture(contentType: "image/png") { _ in Data(count: 42) }
+      if mainOnly && !Thread.isMainThread { return nil }
+      return Picture(contentType: "image/png") { _ in
+        precondition(!Thread.isMainThread)
+        return Data(count: 42)
+      }
     }
   }
 
@@ -173,7 +178,7 @@ import Testing
       NSSetUncaughtExceptionHandler { _ in calls += 1 }
       for (index, scenario) in [
         "keep", "off", "out", "drop", "expired", "excluded", "hidden", "reset", "withdraw", "raise",
-        "hang", "changed", "nested",
+        "hang", "changed", "main", "nested",
       ].enumerated() {
         let reply = DispatchSemaphore(value: 0)
         let server = try Server { _ in
@@ -185,7 +190,7 @@ import Testing
         o.captureErrors = true
         o.attachLogs = true
         o.attachScreenshot = true
-        o.screenshotSource = CrashShot(hidden: scenario == "hidden")
+        o.screenshotSource = CrashShot(hidden: scenario == "hidden", mainOnly: scenario == "main")
         o.monotonicClock = { Double(index) * 2000 }
         o.clock = { 1000 }
         if scenario == "excluded" { o.noScreenshotOn = ["Car*"] }
@@ -213,12 +218,19 @@ import Testing
         let client = Duckpanel.initialize(projectKey: "a+b", options: o)
         client.screen("Cart")
         await client.saved()
-        let done = DispatchSemaphore(value: 0)
-        Thread.detachNewThread {
-          NSGetUncaughtExceptionHandler()?(Crash(name: .rangeException, reason: "bad index"))
-          done.signal()
+        if scenario == "main" {
+          await MainActor.run {
+            NSGetUncaughtExceptionHandler()?(Crash(name: .rangeException, reason: "bad index"))
+          }
+        } else {
+          let done = DispatchSemaphore(value: 0)
+          Thread.detachNewThread {
+            NSGetUncaughtExceptionHandler()?(Crash(name: .rangeException, reason: "bad index"))
+            done.signal()
+          }
+          precondition(done.wait(timeout: .now() + 8) == .success)
         }
-        precondition(done.wait(timeout: .now() + 8) == .success && calls == index + 1)
+        precondition(calls == index + (scenario == "nested" ? 2 : 1))
         let empty = ["hang", "raise", "nested"].contains(scenario)
         precondition(fm.fileExists(atPath: dir.path) != empty)
         if scenario == "reset" { client.reset() }
@@ -238,7 +250,8 @@ import Testing
         let next = Duckpanel.initialize(projectKey: "a+b", options: o)
         await next.saved()
         let count =
-          scenario == "keep" ? 2 : (["excluded", "hidden", "changed"].contains(scenario) ? 1 : 0)
+          ["keep", "main"].contains(scenario)
+          ? 2 : (["excluded", "hidden", "changed"].contains(scenario) ? 1 : 0)
         precondition(next.heldCount == count && !fm.fileExists(atPath: dir.path))
         reply.signal()
         await next.flush()

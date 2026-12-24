@@ -98,7 +98,9 @@ struct Attachments: Sendable {
     }
   }
 
-  private func picture(_ source: any ScreenshotSource, info: inout AttachmentInfo) -> Picture? {
+  func picture(_ input: AttachmentInfo) -> Picture? {
+    guard let source = screenshot else { return nil }
+    var info = input
     let window = ScreenshotWindow.shared
     guard window.begin(now()) else { return nil }
     var taken: Double?
@@ -116,7 +118,16 @@ struct Attachments: Sendable {
     return (try? veto(&info)) == true
   }
 
-  func collect(_ report: Report, count: Int, bytes: Int, cancelled: () -> Bool = { false })
+  // A rendered picture is handed off once to the encoding worker, never shared.
+  enum Shot: @unchecked Sendable {
+    case pending
+    case rendered(Picture?)
+  }
+
+  func collect(
+    _ report: Report, count: Int, bytes: Int, shot: Shot = .pending,
+    cancelled: () -> Bool = { false }
+  )
     -> [Attachment]
   {
     func info(_ kind: AttachmentKind, _ lines: [String] = []) -> AttachmentInfo {
@@ -128,9 +139,13 @@ struct Attachments: Sendable {
     }
     var items = [Attachment]()
     var total = bytes
-    var shot = info(.screenshot)
-    if let screenshot, let picture = picture(screenshot, info: &shot), let first = picture.encode(0)
-    {
+    let image: Picture?
+    switch shot {
+    case .pending:
+      image = picture(info(.screenshot))
+    case .rendered(let result): image = result
+    }
+    if let picture = image, !cancelled(), let first = picture.encode(0) {
       if let data = first.count > 307200 ? picture.encode(1) : first,
         !data.isEmpty, data.count <= 307200, total + data.count <= 5_242_880
       {

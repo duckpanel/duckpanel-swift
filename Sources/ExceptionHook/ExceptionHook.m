@@ -48,14 +48,16 @@ void DPAttempt(void (^work)(void)) {
 }
 
 static void capture(NSException *exception) {
+    NSUncaughtExceptionHandler *next = atomic_load(&chained);
     if (atomic_flag_test_and_set(&handling)) {
         atomic_store(&cancelled, true);
+        if (next) next(exception);
         return;
     }
     atomic_store(&cancelled, false);
     DPAfter after = NULL;
     void *context = NULL;
-    NSUncaughtExceptionHandler *next = atomic_load(&chained);
+    char name[1025];
     NSArray<NSString *> *symbols = exception.callStackSymbols;
     if (!atomic_flag_test_and_set(&busy)) {
         DPWriter *w = current;
@@ -72,6 +74,7 @@ static void capture(NSException *exception) {
             }
             ssize_t written = write(w->fd, buffer, p - buffer);
             if (fsync(w->fd) == 0 && written == p - buffer && w->after) {
+                strlcpy(name, buffer, sizeof(name));
                 after = w->after;
                 context = (void *)CFRetain(w->context);
             }
@@ -79,7 +82,7 @@ static void capture(NSException *exception) {
         atomic_flag_clear(&busy);
     }
     if (after) {
-        if (!DPCancelled()) after(context, buffer);
+        if (!DPCancelled()) after(context, name);
         CFRelease(context);
     }
     if (next) next(exception);
