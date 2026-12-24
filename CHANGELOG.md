@@ -1,9 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Log attachments no longer repeat a log entry the system returns twice.
-
 ## 0.1.0 (2026-12-21)
 
 Initial Swift SDK for iOS, macOS, tvOS, watchOS and visionOS, meeting
@@ -38,3 +34,4 @@ duckpanel contract 1.2.
   Use `networkName` to rename endpoints or omit requests.
 - Opt in to screenshots and unified logs on error reports. watchOS supports logs only.
 - Exclude screens, mask sensitive views and filter attachments before upload.
+- Log attachments no longer repeat a log entry the system returns twice.
