@@ -54,6 +54,14 @@ public struct DuckpanelOptions {
   public var debugID: String?
   public var updateID: String?
   public var beforeSend: (@Sendable ([String: Any]) -> [String: Any]?)?
+  public var attachScreenshot = false
+  public var attachLogs = false
+  public var attachOn: AttachOn = .unhandled
+  public var noScreenshotOn: [String] = []
+  public var mask = true
+  public var beforeAttachment: (@Sendable (inout AttachmentInfo) throws -> Bool)?
+  package var screenshotSource: (any ScreenshotSource)?
+  package var logSource: (@Sendable () -> [String])?
   public var optOutByDefault = false
   var launch: Measuring.Launch?
   var watchdogPost: HangWatchdog.Post?
@@ -180,7 +188,15 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var warn: @Sendable (String) -> Void
   private var warnedEmptyNetworkName = false
   private var settings: Settings?
+  private var held = [UUID: Attachment]()
+  private var attachmentGeneration = 0
+  private var heldBytes: Int { held.values.reduce(0) { $0 + $1.data.count } }
+  private func clearAttachments() {
+    held.removeAll()
+    attachmentGeneration &+= 1
+  }
   private struct Settings: Sendable {
+    let attachments: Attachments?
     let performance: DuckpanelOptions.Performance
     let base: String
     let networkName: (@Sendable (String, String, String) -> String?)?
@@ -249,6 +265,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     let rate = o.performanceSampleRate
     if !rate.isFinite { warnings.append("duckpanel: invalid performanceSampleRate, using 1") }
     let config = Settings(
+      attachments: Attachments(o),
       performance: o.performance, base: base, networkName: o.networkName,
       hangThresholdMs: clamp(o.hangThresholdMs, 250...Int.max, "hangThresholdMs"),
       sampleRate: rate.isFinite ? clamp(rate, 0...1, "performanceSampleRate") : 1,
@@ -500,6 +517,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       return
     }
     guard !closed else { return }
+    clearAttachments()
     closed = true
     DispatchQueue.main.async { [weak self] in self?.measuring?.close() }
     endWindow()
@@ -532,7 +550,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     updateMeasuring()
     if optedOut { discard() }
     if config.captureErrors && !optedOut {
-      if let report = FatalWriter.recover(file) { submit(report, settings: config) }
+      if let report = FatalWriter.recover(file) { _ = submit(report, settings: config) }
       installWriter(config)
     } else {
       try? FileManager.default.removeItem(at: FatalWriter.path(file))
@@ -580,6 +598,7 @@ public final class DuckpanelClient: @unchecked Sendable {
   public func reset() {
     queue.async {
       guard self.ready else { return }
+      self.clearAttachments()
       self.box.anonymous = UUID().uuidString
       self.box.user = nil
       self.box.properties = [:]
@@ -607,6 +626,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       self.optedOut = out
       self.updateMeasuring()
       if out {
+        self.clearAttachments()
         self.endWindow()
         self.timers.removeAll()
         self.discard()
@@ -793,8 +813,8 @@ public final class DuckpanelClient: @unchecked Sendable {
   private func capture(type: String, message: String, context: Report?, frames: [Report]) {
     // A logger or hook may itself try to report an error on this queue.
     guard DispatchQueue.getSpecific(key: queueKey) == nil else { return }
-    queue.sync {
-      guard ready, !optedOut, let settings else { return }
+    let work = queue.sync { () -> (() -> Void)? in
+      guard ready, !optedOut, let settings else { return nil }
       var report: Report = settings.metadata
       report["$error_type"] = type
       report["$error_message"] = message
@@ -805,16 +825,19 @@ public final class DuckpanelClient: @unchecked Sendable {
       report["$screen_name"] = currentScreen
       report["$trail"] = errors.trail
       report["$context"] = context
-      submit(report, settings: settings)
+      return submit(report, settings: settings, handledCapture: true)
     }
+    work?()
   }
 
-  private func submit(_ input: Report, settings: Settings) {
+  private func submit(_ input: Report, settings: Settings, handledCapture: Bool = false) -> (
+    () -> Void
+  )? {
     var report = input
     report["$repeats"] = 0
     ErrorReports.normalize(&report)
     if let hook = settings.beforeSend {
-      guard let edited = hook(report) else { return }
+      guard let edited = hook(report) else { return nil }
       report = edited
       ErrorReports.normalize(&report)
     }
@@ -823,17 +846,42 @@ public final class DuckpanelClient: @unchecked Sendable {
       var snapshot = try? JSONSerialization.jsonObject(with: data) as? Report
     else {
       warn("duckpanel: invalid error report")
-      return
+      return nil
     }
     let time = settings.clock()
-    guard let repeats = errors.limiter.admit(snapshot, at: time) else { return }
+    guard let repeats = errors.limiter.admit(snapshot, at: time) else { return nil }
     snapshot["$repeats"] = repeats
-    record("$error", snapshot, time: time, errorCapture: true)
+    snapshot["$attachments"] = nil
+    guard handledCapture, !closed, let sources = settings.attachments, sources.eligible(snapshot),
+      Attachments.hasRoom(count: held.count, bytes: heldBytes)
+    else {
+      record("$error", snapshot, time: time, errorCapture: true)
+      return nil
+    }
+    let generation = attachmentGeneration
+    let count = held.count
+    let bytes = heldBytes
+    return { [self] in
+      let items = sources.collect(snapshot, count: count, bytes: bytes)
+      queue.sync {
+        guard !optedOut, generation == attachmentGeneration else { return }
+        var total = heldBytes
+        var accepted = [Attachment]()
+        for item in items
+        where held.count + accepted.count < 10 && total + item.data.count <= 5_242_880 {
+          accepted.append(item)
+          total += item.data.count
+        }
+        if !accepted.isEmpty { snapshot["$attachments"] = accepted.map(\.descriptor) }
+        record("$error", snapshot, time: time, errorCapture: true, attachments: accepted)
+      }
+    }
   }
 
   private func record(
     _ name: String, _ properties: [String: Any], time: Int64? = nil, parts: TTL? = nil,
-    supplied: Bool = false, errorCapture: Bool = false, performance: Bool = false
+    supplied: Bool = false, errorCapture: Bool = false, performance: Bool = false,
+    attachments: [Attachment] = []
   ) {
     guard let settings, !optedOut else { return }
     let time = time ?? settings.clock()
@@ -873,6 +921,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       lastEvent = time
       sessionID = session
     }
+    for item in attachments { held[item.id] = item }
     box.rows.append(row)
     box.trim(to: settings.limit)
     do {

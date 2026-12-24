@@ -51,7 +51,7 @@ struct ErrorLimiter {
   }
 }
 
-private func cut(_ text: String, _ limit: Int = 1024) -> String {
+func cut(_ text: String, _ limit: Int = 1024) -> String {
   guard text.utf8.count > limit else { return text }
   var bytes = text.utf8.prefix(limit)
   while !bytes.isEmpty {

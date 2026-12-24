@@ -89,6 +89,10 @@ final class Server: @unchecked Sendable {
 }
 
 func unpack(_ data: Data) throws -> [String: Any] {
+  try #require(JSONSerialization.jsonObject(with: gunzip(data)) as? [String: Any])
+}
+
+func gunzip(_ data: Data) throws -> Data {
   var stream = z_stream()
   guard inflateInit2_(&stream, 31, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
     throw URLError(.cannotDecodeContentData)
@@ -106,8 +110,7 @@ func unpack(_ data: Data) throws -> [String: Any] {
       }
     }
   }
-  return try #require(
-    JSONSerialization.jsonObject(with: output.prefix(Int(stream.total_out))) as? [String: Any])
+  return output.prefix(Int(stream.total_out))
 }
 
 @Test func concurrentDelivery() async throws {
