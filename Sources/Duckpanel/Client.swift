@@ -178,7 +178,7 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var measurementClock: (@Sendable () -> Double)?
   private var screenLoads: [Double] = []
   private var lastHang: Double?
-  private var currentScreen: String?
+  private var currentScreen: String? { didSet { publishCrashPlan() } }
   private var errors = ErrorReports()
   private var sessionID = UUID().uuidString {
     didSet {
@@ -188,11 +188,11 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var lastEvent: Int64?
   private var timers: [String: Double] = [:]
   private var automatic = automaticProperties()
-  private var optedOut = false
+  private var optedOut = false { didSet { publishCrashPlan() } }
   private var warn: @Sendable (String) -> Void
   private var warnedEmptyNetworkName = false
   private var settings: Settings?
-  private var held = [UUID: Attachment]()
+  private var held = [UUID: Attachment]() { didSet { publishCrashPlan() } }
   var heldCount: Int { queue.sync { held.count } }
   private var upload: URLSessionDataTask?
   private var uploadRetry: DispatchWorkItem?
@@ -202,8 +202,9 @@ public final class DuckpanelClient: @unchecked Sendable {
     uploadRetry?.cancel()
     upload?.cancel()
     upload = nil
-    held.removeAll()
     attachmentGeneration &+= 1
+    held.removeAll()
+    if !closed, let settings { CrashCapture.clear(settings.file) }
   }
   private struct Settings: Sendable {
     let attachments: Attachments?
@@ -338,7 +339,15 @@ public final class DuckpanelClient: @unchecked Sendable {
     var metadata: Report = config.metadata
     metadata.merge(automatic) { _, new in new }
     metadata["$session_id"] = sessionID
-    fatalWriter = FatalWriter(config.file, metadata: metadata)
+    let capture = config.attachments.map { CrashCapture($0, file: config.file, key: queueKey) }
+    fatalWriter = FatalWriter(config.file, metadata: metadata, capture: capture)
+    publishCrashPlan()
+  }
+
+  private func publishCrashPlan() {
+    fatalWriter?.capture?.publish(
+      screen: currentScreen, count: held.count, bytes: heldBytes, generation: attachmentGeneration,
+      enabled: !optedOut && !closed)
   }
 
   private func setScreen(_ size: CGSize?) {
@@ -527,8 +536,8 @@ public final class DuckpanelClient: @unchecked Sendable {
       return
     }
     guard !closed else { return }
-    clearAttachments()
     closed = true
+    clearAttachments()
     DispatchQueue.main.async { [weak self] in self?.measuring?.close() }
     endWindow()
     fatalWriter = nil
@@ -561,8 +570,10 @@ public final class DuckpanelClient: @unchecked Sendable {
     if optedOut { discard() }
     if config.captureErrors && !optedOut {
       if let report = FatalWriter.recover(file) { _ = submit(report, settings: config) }
+      CrashCapture.clear(file)
       installWriter(config)
     } else {
+      CrashCapture.clear(file)
       try? FileManager.default.removeItem(at: FatalWriter.path(file))
     }
     box.trim(to: limit)
@@ -863,10 +874,18 @@ public final class DuckpanelClient: @unchecked Sendable {
     guard let repeats = errors.limiter.admit(snapshot, at: time) else { return nil }
     snapshot["$repeats"] = repeats
     snapshot["$attachments"] = nil
-    guard handledCapture, !closed, let sources = settings.attachments, sources.eligible(snapshot),
+    guard !closed, let sources = settings.attachments, sources.eligible(snapshot),
       Attachments.hasRoom(count: held.count, bytes: heldBytes)
     else {
       record("$error", snapshot, time: time, errorCapture: true)
+      return nil
+    }
+    if !handledCapture {
+      let items = CrashCapture.load(
+        settings.file, sources: sources, screen: input["$screen_name"] as? String, now: time)
+      let accepted = Attachments.accepted(items, count: held.count, bytes: heldBytes)
+      if !accepted.isEmpty { snapshot["$attachments"] = accepted.map(\.descriptor) }
+      record("$error", snapshot, time: time, errorCapture: true, attachments: accepted)
       return nil
     }
     let generation = attachmentGeneration

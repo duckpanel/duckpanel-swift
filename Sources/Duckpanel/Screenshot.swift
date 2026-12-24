@@ -1,3 +1,4 @@
+import ExceptionHook
 import SwiftUI
 
 public enum DuckpanelCapture: Int, Sendable { case noCapture, masked, unmasked }
@@ -76,7 +77,7 @@ extension View {
       let reply = Reply<T>()
       DispatchQueue.main.async {
         guard .now() < deadline else { return }
-        reply.value = work()
+        DPAttempt { reply.value = work() }
         reply.ready.signal()
       }
       return reply.ready.wait(timeout: deadline) == .success ? reply.value : nil

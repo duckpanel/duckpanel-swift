@@ -25,7 +25,7 @@ package struct Picture {
 }
 
 struct Attachment {
-  let id = UUID()
+  var id = UUID()
   let kind: AttachmentKind
   let contentType: String
   let data: Data
@@ -88,7 +88,7 @@ struct Attachments: Sendable {
       && (mode == .all || report["$handled"] as? Bool == false || report["$fatal"] as? Bool == true)
   }
 
-  private func excludes(_ screen: String?) -> Bool {
+  func excludes(_ screen: String?) -> Bool {
     guard let screen else { return !excluded.isEmpty }
     return excluded.contains { pattern in
       let expression = pattern.components(separatedBy: "*").map(
@@ -116,7 +116,9 @@ struct Attachments: Sendable {
     return (try? veto(&info)) == true
   }
 
-  func collect(_ report: Report, count: Int, bytes: Int) -> [Attachment] {
+  func collect(_ report: Report, count: Int, bytes: Int, cancelled: () -> Bool = { false })
+    -> [Attachment]
+  {
     func info(_ kind: AttachmentKind, _ lines: [String] = []) -> AttachmentInfo {
       AttachmentInfo(
         kind: kind, screenName: report["$screen_name"] as? String,
@@ -138,9 +140,10 @@ struct Attachments: Sendable {
         total += data.count
       }
     }
+    guard !cancelled() else { return [] }
     if let log, Self.hasRoom(count: count + items.count, bytes: total) {
       var entry = info(.log, log())
-      if !entry.lines.isEmpty, keep(&entry), let data = Self.logData(entry.lines),
+      if !cancelled(), !entry.lines.isEmpty, keep(&entry), let data = Self.logData(entry.lines),
         total + data.count <= 5_242_880
       {
         items.append(

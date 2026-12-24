@@ -2,6 +2,7 @@ import ExceptionHook
 import Foundation
 
 final class FatalWriter {
+  let capture: CrashCapture?
   private let writer: OpaquePointer
   private let descriptor: Int32
   private let sessionOffset: off_t
@@ -11,7 +12,8 @@ final class FatalWriter {
     file.deletingPathExtension().appendingPathExtension("fatal")
   }
 
-  init?(_ file: URL, metadata: Report) {
+  init?(_ file: URL, metadata: Report, capture: CrashCapture? = nil) {
+    self.capture = capture
     guard var header = try? JSONSerialization.data(withJSONObject: metadata, options: .sortedKeys),
       let session = metadata["$session_id"] as? String,
       let range = header.range(of: Data(session.utf8))
@@ -22,7 +24,9 @@ final class FatalWriter {
       Self.path(file).path, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0o600)
     guard fd >= 0 else { return nil }
     guard header.withUnsafeBytes({ write(fd, $0.baseAddress, $0.count) }) == header.count,
-      let handle = DPInstall(fd)
+      let handle = DPInstall(
+        fd, capture == nil ? nil : afterCrash,
+        capture.map { Unmanaged.passUnretained($0).toOpaque() })
     else {
       close(fd)
       return nil
@@ -87,5 +91,108 @@ final class FatalWriter {
     let sdk =
       image == "Duckpanel" || function.contains("9Duckpanel") || function.hasPrefix("Duckpanel.")
     return ["function": function, "file": image, "in_app": !system && !sdk]
+  }
+}
+
+private func afterCrash(_ context: UnsafeMutableRawPointer?, _ name: UnsafePointer<CChar>?) {
+  guard let context, let name else { return }
+  Unmanaged<CrashCapture>.fromOpaque(context).takeUnretainedValue().run(String(cString: name))
+}
+
+// The report is already synced. Only uncaught exceptions run here, never signals.
+// A lock held by the throwing thread can stall the worker but not the handler.
+final class CrashCapture: @unchecked Sendable {
+  private let key: DispatchSpecificKey<Bool>
+  private let sources: Attachments
+  private let file: URL
+  private let lock = NSLock()
+  private var plan: (screen: String?, count: Int, bytes: Int, generation: Int)?
+  init(_ sources: Attachments, file: URL, key: DispatchSpecificKey<Bool>) {
+    self.sources = sources
+    self.file = file
+    self.key = key
+  }
+  func publish(screen: String?, count: Int, bytes: Int, generation: Int, enabled: Bool) {
+    lock.withLock { plan = enabled ? (screen, count, bytes, generation) : nil }
+  }
+  static func clear(_ file: URL) {
+    try? FileManager.default.removeItem(at: file.appendingPathExtension("attachments"))
+    try? FileManager.default.removeItem(at: file.appendingPathExtension("attachments.tmp"))
+  }
+
+  func run(_ name: String) {
+    guard DispatchQueue.getSpecific(key: key) == nil else { return }
+    let deadline = DispatchTime.now() + 3
+    let done = DispatchSemaphore(value: 0)
+    Thread.detachNewThread { [self] in
+      DPAttempt { self.save(name, deadline: deadline) }
+      done.signal()
+    }
+    _ = done.wait(timeout: deadline)
+  }
+
+  private struct Sidecar: Codable {
+    let kind: String
+    let capturedAt: Int64
+    let contentType: String
+    var suffix: String { kind == "log" ? "log" : "jpg" }
+  }
+
+  private func save(_ name: String, deadline: DispatchTime) {
+    func cancelled() -> Bool { DispatchTime.now() >= deadline || DPCancelled() != 0 }
+    guard let snapshot = lock.withLock({ plan }), !cancelled(),
+      Attachments.hasRoom(count: snapshot.count, bytes: snapshot.bytes)
+    else { return }
+    var report: Report = ["$handled": false, "$fatal": true, "$error_type": name]
+    report["$screen_name"] = snapshot.screen
+    let items = sources.collect(
+      report, count: snapshot.count, bytes: snapshot.bytes, cancelled: cancelled)
+    guard !items.isEmpty, !cancelled() else { return }
+    let fm = FileManager.default
+    // Publish the entire directory together, so even a partially written pair is invisible.
+    let staging = file.appendingPathExtension("attachments.tmp")
+    do {
+      try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+      defer { try? fm.removeItem(at: staging) }
+      for item in items {
+        let base = staging.appendingPathComponent(item.id.uuidString.lowercased())
+        let meta = Sidecar(
+          kind: item.kind.rawValue, capturedAt: item.capturedAt, contentType: item.contentType)
+        try JSONEncoder().encode(meta).write(to: base.appendingPathExtension("json"))
+        let tmp = base.appendingPathExtension("tmp")
+        try item.data.write(to: tmp)
+        try fm.moveItem(at: tmp, to: base.appendingPathExtension(meta.suffix))
+      }
+      try lock.withLock {
+        guard plan?.generation == snapshot.generation, !cancelled()
+        else { return }
+        try fm.moveItem(at: staging, to: file.appendingPathExtension("attachments"))
+      }
+    } catch { return }
+  }
+
+  static func load(_ file: URL, sources: Attachments, screen: String?, now: Int64) -> [Attachment] {
+    let dir = file.appendingPathExtension("attachments")
+    let urls =
+      (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+    var items = [Attachment]()
+    for url in urls where url.pathExtension == "json" {
+      let base = url.deletingPathExtension()
+      guard let id = UUID(uuidString: base.lastPathComponent),
+        let json = try? Data(contentsOf: url),
+        let meta = try? JSONDecoder().decode(Sidecar.self, from: json),
+        let kind = AttachmentKind(rawValue: meta.kind),
+        !items.contains(where: { $0.kind == kind }),
+        meta.capturedAt > now - 86_400_000,
+        kind == .log ? sources.log != nil : sources.screenshot != nil && !sources.excludes(screen),
+        let data = try? Data(contentsOf: base.appendingPathExtension(meta.suffix)), !data.isEmpty,
+        data.count <= 307200
+      else { continue }
+      items.append(
+        Attachment(
+          id: id, kind: kind, contentType: meta.contentType, data: data, capturedAt: meta.capturedAt
+        ))
+    }
+    return items
   }
 }

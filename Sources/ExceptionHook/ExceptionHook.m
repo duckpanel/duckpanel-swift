@@ -8,6 +8,8 @@
 // attempt to claim the pre-opened descriptor and its pre-encoded breadcrumb ring.
 struct DPWriter {
     int fd;
+    DPAfter after;
+    void *context;
     struct DPWriter *previous;
     unsigned next, count;
     char crumbs[100][2048];
@@ -35,7 +37,24 @@ static char *field(char *out, NSString *value, CFIndex limit) {
     return out + used + 1;
 }
 
+static atomic_flag handling = ATOMIC_FLAG_INIT;
+static atomic_bool cancelled;
+
+int DPCancelled(void) { return atomic_load(&cancelled); }
+
+void DPAttempt(void (^work)(void)) {
+    @try { work(); }
+    @catch (NSException *exception) { atomic_store(&cancelled, true); }
+}
+
 static void capture(NSException *exception) {
+    if (atomic_flag_test_and_set(&handling)) {
+        atomic_store(&cancelled, true);
+        return;
+    }
+    atomic_store(&cancelled, false);
+    DPAfter after = NULL;
+    void *context = NULL;
     NSUncaughtExceptionHandler *next = atomic_load(&chained);
     NSArray<NSString *> *symbols = exception.callStackSymbols;
     if (!atomic_flag_test_and_set(&busy)) {
@@ -51,17 +70,28 @@ static void capture(NSException *exception) {
                 p += w->lengths[slot];
                 *p++ = '\n';
             }
-            write(w->fd, buffer, p - buffer);
+            ssize_t written = write(w->fd, buffer, p - buffer);
+            if (fsync(w->fd) == 0 && written == p - buffer && w->after) {
+                after = w->after;
+                context = (void *)CFRetain(w->context);
+            }
         }
         atomic_flag_clear(&busy);
     }
+    if (after) {
+        if (!DPCancelled()) after(context, buffer);
+        CFRelease(context);
+    }
     if (next) next(exception);
+    atomic_flag_clear(&handling);
 }
 
-DPWriter *DPInstall(int fd) {
+DPWriter *DPInstall(int fd, DPAfter after, void *context) {
     DPWriter *w = calloc(1, sizeof(*w));
     if (!w) return NULL;
     w->fd = fd;
+    w->after = after;
+    w->context = context;
     pthread_mutex_lock(&clients);
     enter();
     w->previous = current;
