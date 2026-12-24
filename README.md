@@ -95,12 +95,105 @@ Use names of 1 to 255 Unicode scalars and property keys that do not start with `
 Starting the same name restarts it. Up to 100 timers can run at once.
 Timings over 24 hours are discarded.
 
-## Screens
+## Performance
 
-Call `client.screen("Checkout")` to include the current screen and a breadcrumb in error reports.
-Names are sent as given, so keep IDs out of them. For apps that route by URL or deep link,
-`client.screen(path: "/orders/8841?tab=2")` records `/orders/*`. Use `Duckpanel.routeName(path)`
-to get the same name without changing the current screen.
+Performance events count as events and exclude super properties.
+
+| Platform | App starts | App start and screen load finish on | Frame timing |
+| --- | --- | --- | --- |
+| iOS, tvOS, visionOS | Cold and warm | Next display link tick | `CADisplayLink` |
+| macOS 14+ | Cold and warm (after unhide) | Next display link tick | `NSScreen` display link |
+| macOS 12–13 | Cold and warm (after unhide) | Next main run-loop turn | Unavailable |
+| watchOS 9+ | Cold and warm | Next main run-loop turn | Unavailable |
+| watchOS 8 | Unavailable | Neither measurement runs | Unavailable |
+
+Initialize before the app becomes active to measure cold starts. `$app_start`
+includes `$start_kind` and `$duration_ms`. The SDK measures hangs on every
+platform in the table except watchOS 8, where lifecycle hooks are inactive.
+Network measurement works on all platforms, including watchOS 8.
+
+All five switches in `options.performance` default to on. Frame timing
+(`frames`) is on by default as required by the contract. It runs a callback
+at the display's refresh rate while the app is active. Set `frames: false`
+to remove the display link whenever no app start or screen load is pending.
+`$frame_stats` groups frame intervals into `$buckets` by `$scene`.
+
+```swift
+var options = DuckpanelOptions()
+options.performance = .init(appStart: true, screenLoad: true, hangs: true,
+                            frames: false, network: true)
+options.performanceSampleRate = 0.25
+let analytics = Duckpanel.initialize(projectKey: "YOUR_PROJECT_KEY", options: options)
+```
+
+`performanceSampleRate` selects a fraction of installs for screen loads,
+frames and network measurements. The selection persists across launches.
+The rate defaults to 1 and is clamped to 0–1. Nonfinite values trigger a
+warning and use 1. App starts and hangs are never sampled.
+
+### Hangs
+
+While the app is active, a watchdog checks the main queue. On watchOS 9+
+and the other supported platforms, `$hang` reports the delay as a number
+(`$duration_ms`, accurate to about 100 ms) with `$screen_name` when known.
+Set `options.hangThresholdMs` to change the default threshold of 500 ms.
+Values below 250 ms are raised to 250 ms with a warning. Duckpanel reports
+at most one hang every 10 seconds.
+
+### Screens
+
+Duckpanel doesn't detect screens automatically. In SwiftUI, add
+`.onAppear { analytics.screen("Cart") }`. In UIKit, call
+`analytics.screen("Cart")` in `viewDidAppear(_:)`. The call starts timing
+`$screen_load` (`$screen_name` and `$duration_ms`) and adds the current
+screen and a breadcrumb to error reports.
+
+Keep IDs out of screen names. For URL routers, use
+`analytics.screen(path: "/orders/8841?tab=2#items")`. It replaces IDs with
+`*` and drops the query and fragment, recording `/orders/*`.
+Use `Duckpanel.routeName(path)` to preview the name without changing screens.
+
+### Network requests
+
+Attach the client's `URLSessionTaskDelegate` to each task you want to measure.
+
+```swift
+let (data, response) = try await session.data(for: request, delegate: analytics.networkDelegate)
+```
+
+For a task you create yourself, attach it before calling `resume()`.
+
+```swift
+task.delegate = analytics.networkDelegate
+task.resume()
+```
+
+Duckpanel sees only tasks with this delegate. It misses tasks without it,
+background sessions, WKWebView, AVFoundation, Network.framework and tasks
+with your own task delegate. Duckpanel doesn't use `URLProtocol` or method swizzling.
+
+Each client keeps one delegate for its lifetime.
+It collects only metrics and forwards the metrics callback to the session delegate.
+
+`$network_stats` groups timing `$buckets` and failure counts (`$failed`) by
+`$endpoint` and `$method`. The SDK's own calls are never counted. Network
+measurement never reads or sends headers, bodies or query strings. Default
+endpoint names contain the host and route with IDs replaced by `*`, omitting
+the scheme, credentials, query and fragment.
+
+To group or omit requests, set `networkName` before initialization. The
+callback receives the original URL (which may contain a query), uppercase
+method and default name. Return only safe labels.
+
+```swift
+options.networkName = { _, method, name in
+    if name.hasSuffix("/health") { return nil }
+    if method == "POST" && name.hasSuffix("/orders") { return "Create order" }
+    return name
+}
+```
+
+Returning `nil` skips the request. Returning `""` warns once and uses the default name.
 
 ## Capture errors and flush
 

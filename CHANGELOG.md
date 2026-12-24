@@ -27,3 +27,8 @@ duckpanel contract 1.2.
 - `track` refuses reserved performance event names.
 - Configure performance switches with `performance` and sampling with
   `performanceSampleRate`.
+- Measure app starts (`$app_start`), screen loads (`$screen_load`), hangs
+  (`$hang`) and frame intervals (`$frame_stats`) on supported platforms.
+- Set the minimum hang duration with `hangThresholdMs`.
+- Attach `networkDelegate` to individual URLSession tasks for `$network_stats`.
+  Use `networkName` to rename endpoints or omit requests.
