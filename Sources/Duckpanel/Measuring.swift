@@ -146,6 +146,9 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
   private(set) var observers: [NSObjectProtocol] = []
   private(set) var source: TickSource?
   private var isActive = false
+  // Launched to the foreground and not yet active: a screen named now is timed to the first frame.
+  private var launching = false
+  private var launchCandidate = false
   private var enabled: Bool?
   private var pending: Double?
 
@@ -159,12 +162,17 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
     self.factory = factory
     self.watchdogPost = watchdogPost
     if let launch {
-      if launch.candidate && !launch.prewarmed { cold = launch.start }
+      launchCandidate = launch.candidate
+      launching = launch.candidate && !launch.prewarmed
+      if launching { cold = launch.start }
     } else if factory == nil, Self.coldCandidate(),
-      ProcessInfo.processInfo.environment["ActivePrewarm"] != "1", let start = Self.processStart()
+      ProcessInfo.processInfo.environment["ActivePrewarm"] != "1"
     {
-      let age = Date().timeIntervalSince1970 - start
-      if age >= 0 { cold = clock() - age * 1000 }
+      launching = true
+      if let start = Self.processStart() {
+        let age = Date().timeIntervalSince1970 - start
+        if age >= 0 { cold = clock() - age * 1000 }
+      }
     }
   }
 
@@ -212,8 +220,9 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
       cold = nil
       warm = nil
     }
-    isActive = initiallyActive ?? (factory != nil && cold != nil ? false : active)
-    if !screens || !isActive { pending = nil }
+    isActive = initiallyActive ?? (factory != nil && launchCandidate ? false : active)
+    if isActive { launching = false }
+    if !screens || !(isActive || launching) { pending = nil }
     if observers.isEmpty {
       for name in [Self.active, Self.resign, Self.background, Self.foreground].compactMap({ $0 }) {
         observers.append(
@@ -233,6 +242,7 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
       warm = clock()
     } else {
       isActive = name == Self.active
+      launching = false
       if !isActive { clearPending() }
     }
     updateHooks()
@@ -264,7 +274,7 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
       pending = start
       return
     }
-    guard enabled == true, isActive else { return }
+    guard enabled == true, isActive || launching else { return }
     pending = start
     updateTicks()
   }

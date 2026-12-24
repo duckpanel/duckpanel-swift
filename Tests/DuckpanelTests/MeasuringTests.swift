@@ -426,3 +426,35 @@ func appStarts(mode: String) async throws {
   await settle(client)
   #expect(measuring.watchdog == nil)
 }
+
+// A screen named while the app is still launching (as a SwiftUI onAppear does) is timed to the
+// first frame after the app becomes active; a prewarmed launch times nothing.
+@MainActor @Test(arguments: [false, true]) func screenDuringLaunch(prewarmed: Bool) async throws {
+  guard let active = Measuring.active else { return }
+  let server = try Server()
+  defer { server.stop() }
+  let ticks = Ticks()
+  let time = TestTime()
+  let center = NotificationCenter()
+  var options = server.options
+  options.notificationCenter = center
+  options.performance.frames = false
+  options.performance.hangs = false
+  options.tickSource = { ticks }
+  options.monotonicClock = { time.read() }
+  options.launch = .init(candidate: true, prewarmed: prewarmed, start: 100)
+  let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+  defer { client.close() }
+  await settle(client)
+  client.screen("Launch")
+  await settle(client)
+  #expect(ticks.starts == 0)
+  center.post(name: active, object: nil)
+  time.set(1250)
+  ticks.fire?()
+  await client.flush()
+  let loads = try server.events().filter { $0["event"] as? String == "$screen_load" }
+  let props = loads.compactMap { $0["props"] as? Report }
+  #expect(props.compactMap { $0["$screen_name"] as? String } == (prewarmed ? [] : ["Launch"]))
+  #expect(props.compactMap { $0["$duration_ms"] as? Int } == (prewarmed ? [] : [250]))
+}
