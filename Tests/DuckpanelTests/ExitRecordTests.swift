@@ -33,7 +33,7 @@
     version: "1", build: "2", os: "3", boot: "4", debugger: false)
   @Test(arguments: [
     "background", "ended", "debugger", "unknown", "version", "build", "os", "boot", "empty", "hang",
-    "simulator", "macos", "watchos", "ios", "tvos", "visionos",
+    "simulator", "catalyst", "macos", "watchos", "ios", "tvos", "visionos",
   ])
   func exitConditions(_ mode: String) {
     var run = current
@@ -50,8 +50,23 @@
     let platform = mode.hasSuffix("os") ? mode : "ios"
     let result = ExitRecords.deducesOOM(
       run, current: current, platform: platform, simulator: mode == "simulator",
-      hang: mode == "hang")
+      onMac: mode == "catalyst", hang: mode == "hang")
     #expect(result == allowed.contains(mode))
+  }
+
+  @Test func recoverWithoutSource() throws {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: path) }
+    var previous = current
+    previous.foreground = true
+    try JSONEncoder().encode(previous).write(to: path)
+    func recover(_ platform: String) -> Report? {
+      ExitRecords.recover(
+        path, current: current, platform: platform, hang: path.appendingPathExtension("hang"),
+        source: nil, metadata: [:])
+    }
+    #expect(recover("macos") == nil)
+    #expect(recover("ios")?["$mechanism"] as? String == "oom")
   }
 
   @Test(arguments: [
@@ -90,7 +105,8 @@
       if mode == "hang" || mode == "oom" {
         guard let previous else { return nil }
         return ExitRecords.deducesOOM(
-          previous, current: current, platform: "ios", simulator: false, hang: hasHang)
+          previous, current: current, platform: "ios", simulator: false, onMac: false,
+          hang: hasHang)
           ? .oomProbable : nil
       }
       return .anr

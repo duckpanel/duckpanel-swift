@@ -39,9 +39,9 @@ package enum ExitRecords {
   }
 
   static func deducesOOM(
-    _ previous: Run, current: Run, platform: String, simulator: Bool, hang: Bool
+    _ previous: Run, current: Run, platform: String, simulator: Bool, onMac: Bool, hang: Bool
   ) -> Bool {
-    guard ["ios", "tvos", "visionos"].contains(platform), !simulator, !hang,
+    guard ["ios", "tvos", "visionos"].contains(platform), !simulator, !onMac, !hang,
       previous.foreground, !previous.ended, previous.debugger == false
     else { return false }
     return [\Run.version, \.build, \.os, \.boot].allSatisfy {
@@ -64,6 +64,7 @@ package enum ExitRecords {
       guard let previous,
         deducesOOM(
           previous, current: current, platform: platform, simulator: DeviceInfo.isSimulator,
+          onMac: ProcessInfo.processInfo.isMacCatalystApp || ProcessInfo.processInfo.isiOSAppOnMac,
           hang: hasHang)
       else { return nil }
       record = .oomProbable

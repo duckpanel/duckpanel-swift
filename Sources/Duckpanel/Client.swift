@@ -1,6 +1,10 @@
 import ExceptionHook
 import Foundation
 
+#if canImport(UIKit) && !os(watchOS)
+  import UIKit
+#endif
+
 public struct DuckpanelOptions {
   package var rawEndpoint: Any?
   public var endpoint: URL? {
@@ -247,7 +251,14 @@ public final class DuckpanelClient: @unchecked Sendable {
   private func beginRun(_ initial: ExitRecords.Run) {
     #if !os(watchOS)
       run = initial
-
+      #if canImport(UIKit)
+        onMain { [weak self] in
+          let active = UIApplication.shared.applicationState == .active
+          self?.queue.async { [weak self] in
+            self?.run?.foreground = active
+          }
+        }
+      #endif
     #endif
   }
   private func markEnded() {
