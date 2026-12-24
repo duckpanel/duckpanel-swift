@@ -6,6 +6,13 @@
 
   private final class UnknownLayer: CALayer {}
 
+  private final class Painter: NSObject, CALayerDelegate {
+    func draw(_ layer: CALayer, in context: CGContext) {
+      context.setFillColor(gray: 1, alpha: 1)
+      context.fill(layer.bounds)
+    }
+  }
+
   @MainActor
   struct ScreenshotTests {
     private func check(_ image: CGImage, _ frame: CGRect, safe: Bool = false) throws {
@@ -101,23 +108,63 @@
       #expect(Screenshot.bitmap(root, scale: 1, mask: true) == nil)
     }
 
+    @Test func pendingAndOverflowingLayers() throws {
+      let root = CaptureView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+      #if os(macOS)
+        root.wantsLayer = true
+      #endif
+      let layer = try #require(root.layer as CALayer?)
+      layer.backgroundColor = CGColor(gray: 1, alpha: 1)
+      let white = try #require(Screenshot.bitmap(root, scale: 1, mask: false))
+      let painter = Painter()
+      let pending = CALayer()
+      pending.frame = CGRect(x: 10, y: 10, width: 30, height: 30)
+      layer.addSublayer(pending)
+      pending.delegate = painter
+      defer { pending.delegate = nil }
+      pending.setNeedsDisplay()
+      let container = CALayer()
+      layer.addSublayer(container)
+      let child = CALayer()
+      child.frame = CGRect(x: 60, y: 60, width: 30, height: 30)
+      child.contents = white
+      container.addSublayer(child)
+      #expect(pending.needsDisplay() && pending.contents == nil)
+      let image = try #require(Screenshot.bitmap(root, scale: 1, mask: true))
+      try check(image, pending.frame)
+      try check(image, child.frame)
+      withExtendedLifetime(painter) {}
+    }
+
     @Test func unavailable() {
       let source = Screenshot(window: { nil })
-      #expect(source.capture(mask: true) == nil)
+      #expect(source.capture(mask: true, deadline: .now() + 1) == nil)
     }
 
     #if os(macOS)
       // Block only the child process's main thread so other tests can keep drawing.
       @Test func blockedMainThread() async {
         await #expect(processExitsWith: .success) {
-          await MainActor.run {
-            let done = DispatchSemaphore(value: 0)
-            DispatchQueue.global().async {
-              guard Screenshot.onMain({ true }) == nil else { return }
-              done.signal()
+          let done = DispatchSemaphore(value: 0)
+          let finished = DispatchSemaphore(value: 0)
+          var options = DuckpanelOptions()
+          options.attachScreenshot = true
+          options.screenshotSource = Screenshot(window: {
+            // Spend part of the budget on the first hop, then block the second.
+            Thread.sleep(forTimeInterval: 0.6)
+            return NSView()
+          })
+          options.beforeAttachment = { _ in
+            DispatchQueue.main.async {
+              if done.wait(timeout: .now() + 0.75) == .success { finished.signal() }
             }
-            precondition(done.wait(timeout: .now() + 2) == .success)
+            return true
           }
+          let attachments = Attachments(options)!
+          await Task.detached {
+            if attachments.collect([:], count: 0, bytes: 0).isEmpty { done.signal() }
+          }.value
+          precondition(finished.wait(timeout: .now() + 1) == .success)
         }
       }
     #endif

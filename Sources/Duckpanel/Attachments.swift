@@ -12,8 +12,8 @@ public struct AttachmentInfo: Sendable {
 }
 
 package protocol ScreenshotSource: Sendable {
-  func blocked() -> Bool
-  func capture(mask: Bool) -> Picture?
+  func blocked(deadline: DispatchTime) -> Bool
+  func capture(mask: Bool, deadline: DispatchTime) -> Picture?
 }
 package struct Picture {
   let contentType: String
@@ -103,8 +103,9 @@ struct Attachments: Sendable {
     guard window.begin(now()) else { return nil }
     var taken: Double?
     defer { window.finish(taken) }
-    guard !excludes(info.screenName), !source.blocked(), keep(&info),
-      let picture = source.capture(mask: mask)
+    let deadline = DispatchTime.now() + 1
+    guard !excludes(info.screenName), !source.blocked(deadline: deadline), keep(&info),
+      let picture = source.capture(mask: mask, deadline: deadline)
     else { return nil }
     taken = now()
     return picture

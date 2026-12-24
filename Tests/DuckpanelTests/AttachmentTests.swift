@@ -12,11 +12,11 @@ private final class Source: ScreenshotSource, @unchecked Sendable {
   var available = true
   var sizes = [42]
   var onCapture: (() -> Void)?
-  func blocked() -> Bool {
+  func blocked(deadline: DispatchTime) -> Bool {
     blockedCalls += 1
     return hidden
   }
-  func capture(mask: Bool) -> Picture? {
+  func capture(mask: Bool, deadline: DispatchTime) -> Picture? {
     masks.append(mask)
     onCapture?()
     guard available else { return nil }

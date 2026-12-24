@@ -69,10 +69,11 @@ extension View {
       #endif
     }
 
-    static func onMain<T: Sendable>(_ work: @escaping @MainActor @Sendable () -> T?) -> T? {
+    private static func onMain<T: Sendable>(
+      deadline: DispatchTime, _ work: @escaping @MainActor @Sendable () -> T?
+    ) -> T? {
       if Thread.isMainThread { return MainActor.assumeIsolated { work() } }
       let reply = Reply<T>()
-      let deadline = DispatchTime.now() + 1
       DispatchQueue.main.async {
         guard .now() < deadline else { return }
         reply.value = work()
@@ -81,8 +82,8 @@ extension View {
       return reply.ready.wait(timeout: deadline) == .success ? reply.value : nil
     }
 
-    func blocked() -> Bool {
-      Self.onMain { window().map { Self.blocked($0) } } ?? true
+    func blocked(deadline: DispatchTime) -> Bool {
+      Self.onMain(deadline: deadline) { window().map { Self.blocked($0) } } ?? true
     }
 
     @MainActor static func blocked(_ root: CaptureView) -> Bool {
@@ -99,8 +100,8 @@ extension View {
       return false
     }
 
-    func capture(mask: Bool) -> Picture? {
-      let image: CGImage? = Self.onMain {
+    func capture(mask: Bool, deadline: DispatchTime) -> Picture? {
+      let image: CGImage? = Self.onMain(deadline: deadline) {
         guard let root = window(), !Self.blocked(root) else { return nil }
         #if canImport(UIKit)
           let scale = root.traitCollection.displayScale
@@ -171,11 +172,16 @@ extension View {
         while let layer = layers.popLast() {
           count += 1
           guard count <= 20000 else { return nil }
-          guard !layer.isHidden, layer.opacity >= 0.01, !layer.bounds.isEmpty else { continue }
+          guard !layer.isHidden, layer.opacity >= 0.01 else { continue }
           let children = layer.sublayers ?? []
+          if layer.bounds.isEmpty {
+            if !layer.masksToBounds { layers += children }
+            continue
+          }
           layers += children
           if layer.contents != nil || layer is CATextLayer
-            || (children.isEmpty && !known.contains(where: { type(of: layer) == $0 }))
+            || (children.isEmpty
+              && (layer.needsDisplay() || !known.contains(where: { type(of: layer) == $0 })))
           {
             let rect = layer.convert(layer.bounds, to: root)
             guard rect.isFiniteRect else { return nil }
