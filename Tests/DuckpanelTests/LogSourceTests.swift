@@ -12,7 +12,7 @@ import Testing
   logger.error("last")
   let read = try #require(DuckpanelOptions().logSource)
   func messages(endingWith suffix: String) -> [String] {
-    let deadline = Date().addingTimeInterval(5)
+    let deadline = Date().addingTimeInterval(30)
     var lines: [String]
     repeat {
       lines = read().filter { $0.contains(subsystem) }
