@@ -24,3 +24,21 @@ void DPImagesStart(void);
 int DPImageCount(void);
 const DPImage *DPImageAt(int index);
 int DPImageFind(uintptr_t addr);
+
+#include <TargetConditionals.h>
+#if !TARGET_OS_WATCH
+void DPSignalsStart(void);
+void DPSignalsStop(void);
+void DPTestFaultStage(void);
+void DPTestRemoveImage(uintptr_t base);
+#ifndef __swift__
+#include <stdatomic.h>
+#include <pthread.h>
+#include <mach/mach.h>
+extern _Atomic(pthread_t) DPCrashing;
+extern _Atomic(thread_t) DPSuspendedTarget;
+extern atomic_bool DPWritten, DPReading;
+extern atomic_int DPSignalFD;
+char *DPSignalCrumbs(int fd, char *out);
+#endif
+#endif

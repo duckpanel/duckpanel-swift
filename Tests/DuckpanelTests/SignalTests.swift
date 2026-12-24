@@ -1,0 +1,167 @@
+#if os(macOS)
+  import ExceptionHook
+  import Foundation
+  import MachO
+  import Testing
+  @testable import Duckpanel
+
+  @inline(never) func crashHere() {
+    UnsafeMutablePointer<Int>(bitPattern: 8)!.pointee = 1
+  }
+
+  nonisolated(unsafe) private var marker: Int32 = -1
+  nonisolated(unsafe) private var savedAction = sigaction()
+  private func mark(_ sig: Int32) {
+    var byte: UInt8 = 1
+    _ = write(marker, &byte, 1)
+  }
+  private func action() -> sigaction {
+    var result = sigaction()
+    sigaction(SIGABRT, nil, &result)
+    return result
+  }
+
+  private enum Scenario: String, CaseIterable {
+    case segv, abortOnly, exception, previous, later, laterClosed, chain, disabled, out, closed,
+      two, header
+    #if DEBUG
+      case fault
+    #endif
+    #if arch(arm64)
+      case trap
+    #endif
+  }
+
+  @Test(.serialized, arguments: Scenario.allCases)
+  private func signalRecovery(_ scenario: Scenario) async throws {
+    let server = try Server()
+    defer { server.stop() }
+    var options = server.options
+    options.captureErrors = true
+    setenv("DP_SIGNAL_DIR", server.directory.path, 1)
+    setenv("DP_SIGNAL_URL", options.endpoint!.absoluteString, 1)
+    setenv("DP_SIGNAL_CASE", scenario.rawValue, 1)
+    defer { for key in ["DP_SIGNAL_DIR", "DP_SIGNAL_URL", "DP_SIGNAL_CASE"] { unsetenv(key) } }
+    let sig = scenario == .segv ? SIGSEGV : scenario.rawValue == "trap" ? SIGTRAP : SIGABRT
+    await #expect(
+      processExitsWith: scenario == .header
+        ? .success : .signal(scenario.rawValue == "fault" ? SIGSEGV : sig)
+    ) {
+      let env = ProcessInfo.processInfo.environment
+      let mode = Scenario(rawValue: env["DP_SIGNAL_CASE"]!)!
+      let dir = URL(fileURLWithPath: env["DP_SIGNAL_DIR"]!)
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      marker = open(dir.appendingPathComponent("marker").path, O_CREAT | O_WRONLY, 0o600)
+      var o = DuckpanelOptions(endpoint: env["DP_SIGNAL_URL"]!)
+      o.storageDirectory = dir
+      o.captureErrors = mode != .disabled
+      if [.previous, .disabled, .out, .closed].contains(mode) { signal(SIGABRT, mark) }
+      let older = mode == .two ? Duckpanel.initialize(projectKey: "old", options: o) : nil
+      await older?.saved()
+      let client = Duckpanel.initialize(projectKey: "a+b", options: o)
+      client.screen("Play")
+      await client.saved()
+      defer { withExtendedLifetime((older, client)) {} }
+      switch mode {
+      #if DEBUG
+        case .fault:
+          alarm(5)
+          DPTestFaultStage()
+      #endif
+      case .segv: crashHere()
+      #if arch(arm64)
+        case .trap: fatalError("x")
+      #endif
+      case .exception: NSException(name: .rangeException, reason: "failure").raise()
+      case .later, .laterClosed:
+        signal(SIGABRT, mark)
+        if mode == .laterClosed { client.close() }
+      case .chain:
+        savedAction = action()
+        var next = sigaction()
+        next.sa_flags = SA_SIGINFO
+        next.__sigaction_u.__sa_sigaction = { s, i, u in
+          mark(s)
+          savedAction.__sigaction_u.__sa_sigaction?(s, i, u)
+        }
+        sigaction(SIGABRT, &next, nil)
+      case .out:
+        client.optOut()
+        await client.saved()
+      case .closed: client.close()
+      case .header: exit(0)
+      default: break
+      }
+      if [.disabled, .out, .closed, .laterClosed].contains(mode) {
+        precondition(
+          unsafeBitCast(action().__sigaction_u.__sa_handler, to: UInt.self)
+            == unsafeBitCast(mark as @convention(c) (Int32) -> Void, to: UInt.self))
+      }
+      abort()
+    }
+    if [.previous, .later, .laterClosed, .chain, .disabled, .out, .closed].contains(scenario) {
+      #expect(try Data(contentsOf: server.directory.appendingPathComponent("marker")).count > 0)
+    }
+    if scenario == .two {
+      #expect(FatalWriter.recover(Outbox.file(directory: server.directory, key: "old")) == nil)
+    }
+    let next = Duckpanel.initialize(projectKey: "a+b", options: options)
+    await next.flush()
+    next.close()
+    let errors = try server.events().filter { $0["event"] as? String == "$error" }
+    if [.disabled, .out, .closed, .later, .laterClosed, .header].contains(scenario) {
+      #expect(errors.isEmpty)
+      return
+    }
+    try #require(errors.count == 1)
+    let props = try #require(errors.first?["props"] as? Report)
+    if scenario == .exception {
+      #expect(props["$mechanism"] as? String == "exception")
+      return
+    }
+    #expect(props["$mechanism"] as? String == "signal")
+    #expect(props["$fatal"] as? Bool == true)
+    #expect(props["$handled"] as? Bool == false)
+    #expect(
+      props["$error_type"] as? String
+        == (sig == SIGSEGV ? "SIGSEGV" : sig == SIGTRAP ? "SIGTRAP" : "SIGABRT"))
+    #expect(props["$attachments"] == nil)
+    let frames = try #require(props["$frames"] as? [Report])
+    let modules = try #require(props["$modules"] as? [Report])
+    #if DEBUG
+      if scenario == .fault {
+        #expect(props["$error_message"] as? String == "Abort")
+        #expect(frames.isEmpty && modules.isEmpty)
+        return
+      }
+    #endif
+    guard scenario == .segv else { return }
+    #expect(props["$error_message"] as? String == "Invalid memory access")
+    #expect(props["$screen_name"] as? String == "Play")
+    #expect((props["$trail"] as? [Report])?.last?["message"] as? String == "Play")
+    let pointer = unsafeBitCast(crashHere as @convention(c) () -> Void, to: UInt.self)
+    let image = try #require(DPImageAt(DPImageFind(pointer))).pointee
+    let id = UUID(uuid: image.uuid).uuidString.lowercased()
+    let index = try #require(modules.firstIndex { $0["debug_id"] as? String == id })
+    let frame = try #require(frames.first { $0["module"] as? Int == index })
+    // The test bundle lies outside the runner's main bundle.
+    #expect(frame["in_app"] as? Bool == false)
+    let module = modules[index]
+    #expect(module["debug_id"] as? String == id)
+    let address = UInt((frame["addr"] as! String).dropFirst(2), radix: 16)!
+    let base = UInt((module["base"] as! String).dropFirst(2), radix: 16)!
+    #expect(NativeStack.function(at: image.base + (address - base))?.contains("crashHere") == true)
+  }
+#endif
+
+#if os(macOS) && DEBUG
+  @Test func removedImage() async {
+    await #expect(processExitsWith: .success) {
+      DPImagesStart()
+      let base = UInt(bitPattern: _dyld_get_image_header(0))
+      precondition(DPImageFind(base) >= 0)
+      DPTestRemoveImage(base)
+      precondition(DPImageFind(base) == -1)
+    }
+  }
+#endif

@@ -58,9 +58,11 @@ final class FatalWriter {
     else { return nil }
     let fields = data.dropFirst(end + 1).split(separator: 0, omittingEmptySubsequences: false)
     guard fields.count >= 3, let crumbs = fields.last else { return nil }
-    report["$error_type"] = String(decoding: fields[0], as: UTF8.self)
-    report["$error_message"] = String(decoding: fields[1], as: UTF8.self)
-    report["$mechanism"] = "exception"
+    let signal = fields[0].isEmpty && fields.count >= 4
+    let offset = signal ? 1 : 0
+    report["$error_type"] = String(decoding: fields[offset], as: UTF8.self)
+    report["$error_message"] = String(decoding: fields[offset + 1], as: UTF8.self)
+    report["$mechanism"] = signal ? "signal" : "exception"
     report["$fatal"] = true
     report["$handled"] = false
     let trail: [Report] = crumbs.split(separator: 10).compactMap {
@@ -68,11 +70,65 @@ final class FatalWriter {
     }
     report["$trail"] = trail
     report["$screen_name"] = trail.last { $0["kind"] as? String == "screen" }?["message"]
+    if signal {
+      recoverStack(fields.dropFirst(3).dropLast(), into: &report)
+      return report
+    }
     let frames = fields.dropFirst(2).dropLast().compactMap {
       frame(String(decoding: $0, as: UTF8.self))
     }
     report["$frames"] = Array(frames.drop { $0["in_app"] as? Bool != true })
     return report
+  }
+
+  private static func recoverStack(_ fields: ArraySlice<Data>, into report: inout Report) {
+    DPImagesStart()
+    var modules: [Report] = []
+    var frames: [Report] = []
+    var locations: [(base: UInt, app: Bool, loaded: DPImage?)] = []
+    for field in fields where field.first == UInt8(ascii: "M") {
+      let parts = String(decoding: field.dropFirst(), as: UTF8.self).split(
+        separator: ":", maxSplits: 4)
+      guard parts.count == 5, let base = UInt(parts[0], radix: 16), parts[1].count == 32 else {
+        break
+      }
+      var id = String(parts[1])
+      for offset in [20, 16, 12, 8] {
+        id.insert("-", at: id.index(id.startIndex, offsetBy: offset))
+      }
+      guard let uuid = UUID(uuidString: id) else { break }
+      let app = parts[3] == "1"
+      let loaded =
+        app
+        ? nil
+        : (0..<DPImageCount()).lazy.compactMap { DPImageAt($0)?.pointee }.first {
+          UUID(uuid: $0.uuid) == uuid
+        }
+      locations.append((base, app, loaded))
+      modules.append([
+        "name": String(parts[4]), "arch": String(parts[2]), "debug_id": id,
+        "base": "0x" + String(base, radix: 16),
+      ])
+    }
+    for field in fields where field.first == UInt8(ascii: "F") {
+      let parts = String(decoding: field.dropFirst(), as: UTF8.self).split(separator: ":")
+      guard parts.count == 2, let addr = UInt(parts[0], radix: 16),
+        let index = Int(parts[1], radix: 16), locations.indices.contains(index)
+      else { continue }
+      let location = locations[index]
+      var frame: Report = [
+        "kind": "native", "addr": "0x" + String(addr, radix: 16), "module": index,
+        "in_app": location.app,
+      ]
+      if let image = location.loaded, image.textEnd > image.base, addr >= location.base,
+        addr - location.base < image.textEnd - image.base
+      {
+        frame["function"] = NativeStack.function(at: image.base + (addr - location.base))
+      }
+      frames.append(frame)
+    }
+    report["$frames"] = frames
+    report["$modules"] = modules
   }
 
   private static func frame(_ symbol: String) -> Report? {

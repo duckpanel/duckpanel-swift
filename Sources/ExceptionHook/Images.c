@@ -6,6 +6,9 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <stdlib.h>
+
+#if !TARGET_OS_WATCH
 
 enum { capacity = 2048 };
 static DPImage images[capacity];
@@ -49,6 +52,8 @@ static void addImage(const struct mach_header *header, intptr_t slide) {
     image->arch = header->cputype == CPU_TYPE_X86_64 ? "x86_64" :
         (header->cpusubtype & ~CPU_SUBTYPE_MASK) == CPU_SUBTYPE_ARM64E ? "arm64e" : "arm64";
     const char *path = info.dli_fname;
+    char resolved[PATH_MAX];
+    if (realpath(path, resolved)) path = resolved;
     image->inApp = header->filetype == MH_EXECUTE ||
         (bundleLength && !strncmp(path, bundle, bundleLength) && path[bundleLength] == '/');
     const char *slash = strrchr(path, '/');
@@ -71,7 +76,9 @@ static void addImage(const struct mach_header *header, intptr_t slide) {
 static void start(void) {
     CFURLRef url = CFBundleCopyBundleURL(CFBundleGetMainBundle());
     if (url) {
-        if (CFURLGetFileSystemRepresentation(url, true, (UInt8 *)bundle, sizeof(bundle)))
+        char path[PATH_MAX];
+        if (CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path)) &&
+            realpath(path, bundle))
             bundleLength = strlen(bundle);
         CFRelease(url);
     }
@@ -80,8 +87,18 @@ static void start(void) {
 }
 
 void DPImagesStart(void) {
-#if !TARGET_OS_WATCH
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, start);
-#endif
 }
+
+#if DEBUG
+void DPTestRemoveImage(uintptr_t base) {
+    removeImage((const void *)base, 0);
+}
+#endif
+#else
+void DPImagesStart(void) {}
+int DPImageCount(void) { return 0; }
+const DPImage *DPImageAt(int index) { return NULL; }
+int DPImageFind(uintptr_t addr) { return -1; }
+#endif

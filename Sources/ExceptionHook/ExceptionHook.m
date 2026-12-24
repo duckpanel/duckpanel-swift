@@ -73,7 +73,11 @@ static void capture(NSException *exception) {
                 *p++ = '\n';
             }
             ssize_t written = write(w->fd, buffer, p - buffer);
-            if (fsync(w->fd) == 0 && written == p - buffer && w->after) {
+            bool synced = fsync(w->fd) == 0 && written == p - buffer;
+#if !TARGET_OS_WATCH
+            if (synced) atomic_store(&DPWritten, true);
+#endif
+            if (synced && w->after) {
                 strlcpy(name, buffer, sizeof(name));
                 after = w->after;
                 context = (void *)CFRetain(w->context);
@@ -99,8 +103,14 @@ DPWriter *DPInstall(int fd, DPAfter after, void *context) {
     enter();
     w->previous = current;
     current = w;
+#if !TARGET_OS_WATCH
+    atomic_store(&DPSignalFD, fd);
+#endif
     atomic_flag_clear(&busy);
     if (!w->previous) {
+#if !TARGET_OS_WATCH
+        DPSignalsStart();
+#endif
         atomic_store(&chained, NSGetUncaughtExceptionHandler());
         NSSetUncaughtExceptionHandler(capture);
     }
@@ -114,6 +124,12 @@ void DPRemove(DPWriter *w) {
     DPWriter **link = &current;
     while (*link != w) link = &(*link)->previous;
     *link = w->previous;
+#if !TARGET_OS_WATCH
+    atomic_store(&DPSignalFD, current ? current->fd : -1);
+    if (!current) DPSignalsStop();
+    // A signal reader may still be using the old descriptor. Only removal waits.
+    while (atomic_load(&DPReading)) sched_yield();
+#endif
     atomic_flag_clear(&busy);
     if (!current && NSGetUncaughtExceptionHandler() == capture)
         NSSetUncaughtExceptionHandler(atomic_load(&chained));
@@ -137,3 +153,19 @@ void DPClear(DPWriter *w) {
     w->count = w->next = 0;
     atomic_flag_clear(&busy);
 }
+
+#if !TARGET_OS_WATCH
+char *DPSignalCrumbs(int fd, char *out) {
+    if (atomic_flag_test_and_set(&busy)) return out;
+    DPWriter *w = current;
+    if (w && w->fd == fd) {
+        for (unsigned i = 0; i < w->count; ++i) {
+            unsigned slot = (w->next + 100 - w->count + i) % 100;
+            for (size_t j = 0; j < w->lengths[slot]; ++j) *out++ = w->crumbs[slot][j];
+            *out++ = '\n';
+        }
+    }
+    atomic_flag_clear(&busy);
+    return out;
+}
+#endif
