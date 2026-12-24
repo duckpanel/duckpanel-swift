@@ -34,6 +34,7 @@ final class TestTime: @unchecked Sendable {
   let time = TestTime()
   var options = server.options
   options.performance.frames = false
+  options.performance.hangs = false
   options.tickSource = { ticks }
   options.notificationCenter = NotificationCenter()
   options.monotonicClock = { time.read() }
@@ -133,6 +134,7 @@ final class TestTime: @unchecked Sendable {
   let (entered, signal) = AsyncStream<Void>.makeStream()
   var options = server.options
   options.performance.frames = false
+  options.performance.hangs = false
   options.tickSource = { ticks }
   options.beforeSend = { _ in
     signal.yield(())
@@ -164,6 +166,7 @@ final class TestTime: @unchecked Sendable {
   defer { server.stop() }
   var options = server.options
   options.performance.frames = false
+  options.performance.hangs = false
   options.tickSource = source
   let client = Duckpanel.initialize(projectKey: "a+b", options: options)
   defer { client.close() }
