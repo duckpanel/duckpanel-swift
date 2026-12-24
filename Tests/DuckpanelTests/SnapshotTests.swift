@@ -58,11 +58,22 @@ import Testing
   let journal = file.appendingPathExtension("journal")
   let client = Duckpanel.initialize(projectKey: "a+b", options: server.options)
   defer { client.close() }
+  let debounce = Duration.milliseconds(100)
+  let first = ContinuousClock.now
   client.track("first")
   try await Task.sleep(for: .milliseconds(60))
   client.track("last")
+  let last = ContinuousClock.now
   try await Task.sleep(for: .milliseconds(60))
-  #expect(try Outbox.load(file).rows.isEmpty)
+  let check = ContinuousClock.now
+  // If either sleep overruns, the timer may legitimately save before the next track or check.
+  if last - first < debounce && check - last < debounce {
+    #expect(try Outbox.load(file).rows.isEmpty, "Both gaps were under the 100 ms debounce")
+  } else {
+    print(
+      "Skipping early snapshot check because a gap reached 100 ms: \(last - first), \(check - last)"
+    )
+  }
   let end = DispatchTime.now() + .milliseconds(940)
   while DispatchTime.now() < end {
     if try Data(contentsOf: journal).isEmpty { break }
