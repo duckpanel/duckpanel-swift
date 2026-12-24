@@ -23,6 +23,7 @@ import Testing
     "NSPrivacyCollectedDataTypePerformanceData",
     "NSPrivacyCollectedDataTypeDeviceID",
     "NSPrivacyCollectedDataTypeUserID",
+    "NSPrivacyCollectedDataTypeOtherDiagnosticData",
   ]
   let types = try entries.map { try #require($0["NSPrivacyCollectedDataType"] as? String) }
   #expect(types.sorted() == expected.sorted())
