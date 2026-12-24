@@ -53,6 +53,7 @@ func options(_ input: Object) -> DuckpanelOptions {
       frames: flags["frames"] as? Bool ?? true,
       network: flags["network"] as? Bool ?? true)
   }
+  if let n = input["hang_threshold_ms"] as? Int { o.hangThresholdMs = n }
   if let rate = input["performance_sample_rate"] {
     if let number = rate as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
       o.performanceSampleRate = number.doubleValue
@@ -98,6 +99,13 @@ while let line = readLine() {
   case "clock":
     clock.advance(args["advance_ms"] as? Double ?? 0)
     client.checkDue()
+  case "perf_start":
+    client.recordAppStart(
+      ms: args["duration_ms"] as? Double ?? .nan, kind: args["kind"] as? String ?? "")
+  case "perf_screen": client.recordScreenLoad(args["duration_ms"] as? Double ?? .nan)
+  case "perf_hang": client.recordHang(args["duration_ms"] as? Double ?? .nan)
+  case "perf_frames":
+    for ms in args["durations_ms"] as? [Double] ?? [] { client.recordFrame(ms) }
   case "screen": client.screen(args["name"] as? String ?? "")
   case "route": client.screen(path: args["path"] as? String ?? "")
   case "route_name": value = Duckpanel.routeName(args["route"] as? String ?? "")

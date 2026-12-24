@@ -36,6 +36,8 @@ public struct DuckpanelOptions {
   /// Fraction of installs measuring screen loads, frames and network activity (0 to 1).
   /// The same random draw is reused across launches. Nonfinite rates default to 1.
   public var performanceSampleRate: Double = 1
+  /// Minimum unresponsive time in milliseconds. Values below 250 are raised to 250.
+  public var hangThresholdMs = 500
   public var appVersion: String?
   var bundle = Bundle.main
   var screenSize: @MainActor @Sendable () -> CGSize? = DeviceInfo.screenSize
@@ -138,6 +140,11 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var calls: [CallKey: (buckets: [Int], failed: Int)] = [:]
   private var summaryDeadline: Double?
   private var summaryTimer: DispatchSourceTimer?
+  // Publish the clock before asynchronous initialization so callers can timestamp measurements.
+  private let clockLock = NSLock()
+  private var measurementClock: (@Sendable () -> Double)?
+  private var screenLoads: [Double] = []
+  private var lastHang: Double?
   private var currentScreen: String?
   private var errors = ErrorReports()
   private var sessionID = UUID().uuidString {
@@ -153,6 +160,7 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var settings: Settings?
   private struct Settings: Sendable {
     let performance: DuckpanelOptions.Performance
+    let hangThresholdMs: Int
     let sampleRate: Double
     let captureErrors: Bool
     let metadata: [String: String]
@@ -217,6 +225,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     if !rate.isFinite { warnings.append("duckpanel: invalid performanceSampleRate, using 1") }
     let config = Settings(
       performance: o.performance,
+      hangThresholdMs: clamp(o.hangThresholdMs, 250...Int.max, "hangThresholdMs"),
       sampleRate: rate.isFinite ? clamp(rate, 0...1, "performanceSampleRate") : 1,
       captureErrors: captureErrors, metadata: metadata, beforeSend: o.beforeSend,
       ttl: TTL.validate(o.ttl, now: o.clock()) { warnings.append($0) },
@@ -228,6 +237,9 @@ public final class DuckpanelClient: @unchecked Sendable {
     let lifecycle = Lifecycle(center: o.notificationCenter) { [weak self] in
       self?.background()
     }
+    clockLock.lock()
+    defer { clockLock.unlock() }
+    if measurementClock == nil { measurementClock = config.monotonicClock }
     queue.async { [self, warnings] in
       guard !self.closed, self.settings == nil else {
         self.warn("duckpanel: already initialized")
@@ -287,7 +299,53 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
   }
 
-  func recordFrame(_ ms: Double) {
+  private func duration(_ ms: Double, _ kind: PerformanceKind) -> Double? {
+    guard measures(kind) else { return nil }
+    let value = ms.rounded()
+    guard value.isFinite, value >= 0 else {
+      warn("duckpanel: invalid performance duration")
+      return nil
+    }
+    return value
+  }
+
+  package func recordAppStart(ms: Double, kind: String) {
+    queue.async { [self] in
+      guard let value = duration(ms, .appStart), value <= 60000 else { return }
+      guard kind == "cold" || kind == "warm" else {
+        warn("duckpanel: invalid app start kind")
+        return
+      }
+      performance("$app_start", ["$duration_ms": Int(value), "$start_kind": kind])
+    }
+  }
+
+  package func recordScreenLoad(_ ms: Double) {
+    guard let now = clockLock.withLock({ measurementClock })?() else { return }
+    queue.async { [self] in
+      guard let value = duration(ms, .screenLoad), value <= 60000, let currentScreen else { return }
+      screenLoads.removeAll { now - $0 >= 60000 }
+      guard screenLoads.count < 60 else { return }
+      screenLoads.append(now)
+      performance("$screen_load", ["$duration_ms": Int(value), "$screen_name": currentScreen])
+    }
+  }
+
+  package func recordHang(_ ms: Double) {
+    guard let now = clockLock.withLock({ measurementClock })?() else { return }
+    queue.async { [self] in
+      guard let value = duration(ms, .hangs), let settings,
+        value >= Double(settings.hangThresholdMs)
+      else { return }
+      if let lastHang, now - lastHang < 10000 { return }
+      lastHang = now
+      var fields: Report = ["$duration_ms": value]
+      fields["$screen_name"] = currentScreen
+      performance("$hang", fields)
+    }
+  }
+
+  package func recordFrame(_ ms: Double) {
     queue.async { [self] in
       guard let duration = summaryValue(ms, .frames) else { return }
       var scene = currentScreen ?? "unknown"
@@ -311,12 +369,7 @@ public final class DuckpanelClient: @unchecked Sendable {
   }
 
   private func summaryValue(_ ms: Double, _ kind: PerformanceKind) -> Double? {
-    guard measures(kind), let settings else { return nil }
-    let duration = ms.rounded()
-    guard duration.isFinite, duration >= 0 else {
-      warn("duckpanel: invalid performance duration")
-      return nil
-    }
+    guard let duration = duration(ms, kind), let settings else { return nil }
     let now = settings.monotonicClock()
     if let summaryDeadline, now >= summaryDeadline { endWindow() }
     if summaryDeadline == nil {
