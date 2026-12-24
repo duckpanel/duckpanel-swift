@@ -36,6 +36,7 @@ void DPMainCapture(void);
 int DPSampleMain(uintptr_t *out, int max);
 int DPSample(thread_t target, uintptr_t low, uintptr_t high, uintptr_t *out, int max);
 void DPTestSampleFailure(bool fail);
+void DPTestInterruptSample(void);
 void DPTestSampleFault(void);
 void DPTestSampleFlags(bool crashing, bool traced);
 #ifndef __swift__

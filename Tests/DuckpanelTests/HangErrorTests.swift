@@ -45,7 +45,19 @@
     return result == KERN_SUCCESS ? info.suspend_count : -1
   }
 
-  @Test func sampleHelper() {
+  @Test @MainActor func interruptedSample() {
+    let helper = Helper()
+    helper.start()
+    DPTestInterruptSample()
+    let frames = helper.sample()
+    let count = suspendCount(helper.target)
+    #expect(count == 0)
+    #expect(frames.count == 0)
+    if count > 0 { thread_resume(helper.target) }
+    helper.release.signal()
+  }
+
+  @Test @MainActor func sampleHelper() {
     let helper = Helper()
     helper.start()
     let names = helper.sample().compactMap(NativeStack.function)
@@ -112,6 +124,28 @@
         previousSampleHandler as @convention(c) (Int32) -> Void, to: UnsafeRawPointer.self))
   }
 
+  @Test func closeHeldHang() async throws {
+    let server = try Server()
+    defer { server.stop() }
+    var o = server.options
+    o.performance = .init(
+      appStart: false, screenLoad: false, hangs: true, frames: false, network: false)
+    o.hangErrorMs = 2000
+    let client = Duckpanel.initialize(projectKey: "a+b", options: o)
+    client.holdHang([stackAddress()])
+    await client.saved()
+    let file = Outbox.file(directory: server.directory, key: "a+b")
+    let path = file.deletingPathExtension().appendingPathExtension("hang")
+    #expect(FileManager.default.fileExists(atPath: path.path))
+    client.close()
+    #expect(!FileManager.default.fileExists(atPath: path.path))
+    let next = Duckpanel.initialize(projectKey: "a+b", options: o)
+    defer { next.close() }
+    await next.flush()
+    let rows = try server.events()
+    #expect(!rows.contains { ($0["props"] as? Report)?["$error_type"] as? String == "Hang" })
+  }
+
   @Test(arguments: [
     "long", "short", "fatal", "crash", "clamp", "zero", "negative", "disabled", "noErrors",
   ])
@@ -135,7 +169,10 @@
     if mode == "clamp" { #expect(server.messages.contains("duckpanel: clamped hangErrorMs")) }
     let restart = mode == "fatal" || mode == "crash"
     if restart {
+      // Restore the on-disk state a killed process would leave behind.
+      let hang = try Data(contentsOf: path)
       client.close()
+      try hang.write(to: path, options: .atomic)
       if mode == "crash" {
         try Data("{}\nFailure\0message\0".utf8).write(to: FatalWriter.path(file))
       }

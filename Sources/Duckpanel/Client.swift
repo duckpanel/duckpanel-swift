@@ -592,6 +592,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
     guard !closed else { return }
     closed = true
+    clearHang()
     clearAttachments()
     DispatchQueue.main.async { [weak self] in self?.measuring?.close() }
     endWindow()

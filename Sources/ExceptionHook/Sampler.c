@@ -18,6 +18,8 @@ static void checkDebugger(void) {
 
 #if DEBUG
 static atomic_bool failState, fault;
+static _Thread_local bool interruptSample;
+void DPTestInterruptSample(void) { interruptSample = true; }
 void DPTestSampleFailure(bool fail) { failState = fail; }
 void DPTestSampleFault(void) { fault = true; }
 void DPTestSampleFlags(bool crashing, bool debug) {
@@ -59,8 +61,20 @@ int DPSample(thread_t target, uintptr_t low, uintptr_t high, uintptr_t *out, int
     thread_t empty = MACH_PORT_NULL;
     // Publish before suspension so a fault on this thread can release the target.
     if (!atomic_compare_exchange_strong(&DPSuspendedTarget, &empty, target)) return 0;
-    if (atomic_load(&DPCrashing) || thread_suspend(target) != KERN_SUCCESS) {
+    bool crashing = atomic_load(&DPCrashing);
+#if DEBUG
+    if (interruptSample) {
+        interruptSample = false;
+        atomic_exchange(&DPSuspendedTarget, MACH_PORT_NULL);
+    }
+#endif
+    if (crashing || thread_suspend(target) != KERN_SUCCESS) {
         atomic_store(&DPSuspendedTarget, MACH_PORT_NULL);
+        return 0;
+    }
+    // The handler may have tried to resume the target before suspension.
+    if (atomic_load(&DPSuspendedTarget) != target || atomic_load(&DPCrashing)) {
+        thread_resume(target);
         return 0;
     }
 #if DEBUG
