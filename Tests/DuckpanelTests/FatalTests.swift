@@ -14,6 +14,55 @@ import Testing
 }
 
 #if os(macOS)
+  private enum Termination: String, CaseIterable {
+    case requestedExit, interrupt, cancellation
+  }
+
+  // Exit-test children cannot capture the parent's server or state directory.
+  @Test(.serialized, arguments: Termination.allCases)
+  private func nonFatalTermination(_ termination: Termination) async throws {
+    let server = try Server()
+    defer { server.stop() }
+    var options = server.options
+    options.captureErrors = true
+    setenv("DUCKPANEL_TEST_DIRECTORY", server.directory.path, 1)
+    setenv("DUCKPANEL_TEST_ENDPOINT", options.endpoint!.absoluteString, 1)
+    setenv("DUCKPANEL_TEST_TERMINATION", termination.rawValue, 1)
+    defer {
+      unsetenv("DUCKPANEL_TEST_DIRECTORY")
+      unsetenv("DUCKPANEL_TEST_ENDPOINT")
+      unsetenv("DUCKPANEL_TEST_TERMINATION")
+    }
+
+    await #expect(processExitsWith: termination == .interrupt ? .signal(SIGINT) : .success) {
+      let env = ProcessInfo.processInfo.environment
+      var child = DuckpanelOptions(endpoint: env["DUCKPANEL_TEST_ENDPOINT"]!)
+      child.storageDirectory = URL(fileURLWithPath: env["DUCKPANEL_TEST_DIRECTORY"]!)
+      child.captureErrors = true
+      let client = Duckpanel.initialize(projectKey: "a+b", options: child)
+      await client.saved()
+      defer { withExtendedLifetime(client) {} }
+      switch Termination(rawValue: env["DUCKPANEL_TEST_TERMINATION"]!)! {
+      case .requestedExit:
+        exit(0)
+      case .interrupt:
+        raise(SIGINT)
+      case .cancellation:
+        let task = Task { throw CancellationError() }
+        _ = await task.result
+        exit(0)
+      }
+    }
+
+    let file = Outbox.file(directory: server.directory, key: "a+b")
+    #expect(FatalWriter.recover(file) == nil)
+    let next = Duckpanel.initialize(projectKey: "a+b", options: options)
+    await next.flush()
+    next.close()
+    let errors = try server.events().filter { $0["event"] as? String == "$error" }
+    #expect(errors.isEmpty)
+  }
+
   @Test func fatalWithoutScreen() throws {
     let s = try Server()
     defer { s.stop() }
