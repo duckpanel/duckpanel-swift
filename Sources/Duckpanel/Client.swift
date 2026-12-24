@@ -189,9 +189,15 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var warnedEmptyNetworkName = false
   private var settings: Settings?
   private var held = [UUID: Attachment]()
+  var heldCount: Int { queue.sync { held.count } }
+  private var upload: URLSessionDataTask?
+  private var uploadRetry: DispatchWorkItem?
   private var attachmentGeneration = 0
   private var heldBytes: Int { held.values.reduce(0) { $0 + $1.data.count } }
   private func clearAttachments() {
+    uploadRetry?.cancel()
+    upload?.cancel()
+    upload = nil
     held.removeAll()
     attachmentGeneration &+= 1
   }
@@ -556,6 +562,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       try? FileManager.default.removeItem(at: FatalWriter.path(file))
     }
     box.trim(to: limit)
+    sweepAttachments()
     if !box.rows.isEmpty { box.build(size: size) }
     save()
     let snapshot = DispatchSource.makeTimerSource(queue: queue)
@@ -919,6 +926,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     for item in attachments { held[item.id] = item }
     box.rows.append(row)
     box.trim(to: settings.limit)
+    sweepAttachments()
     do {
       try box.appendJournal(row, to: settings.file)
       #if DEBUG || BURST_BENCHMARK
@@ -992,6 +1000,64 @@ public final class DuckpanelClient: @unchecked Sendable {
     pump()
   }
 
+  private func sweepAttachments() {
+    guard !held.isEmpty else { return }
+    let pending = Set(box.rows.flatMap(\.attachmentIDs) + box.batches.flatMap(\.attachments))
+    held = held.filter { $0.value.token != nil || pending.contains($0.key) }
+  }
+
+  private func shouldRetry(_ status: Int?) -> Bool {
+    guard let status else { return true }
+    return status == 429 || (500...599).contains(status)
+  }
+
+  private func retryDelay(_ attempts: Int) -> Double {
+    Double(min(300, 1 << attempts)) * Double.random(in: 0.8...1.2)
+  }
+
+  private func pumpUploads() {
+    guard upload == nil, !optedOut, let settings, let session, !held.isEmpty else { return }
+    uploadRetry?.cancel()
+    let now = settings.clock()
+    held = held.filter { $0.value.token == nil || now - $0.value.capturedAt < 86_400_000 }
+    guard let item = held.values.filter({ $0.token != nil }).min(by: { $0.due < $1.due }),
+      let token = item.token
+    else { return }
+    if item.due > .now() {
+      let work = DispatchWorkItem { [weak self] in self?.pumpUploads() }
+      uploadRetry = work
+      queue.asyncAfter(deadline: item.due, execute: work)
+      return
+    }
+    let id = item.id
+    guard
+      let url = settings.request.url?.deletingLastPathComponent().appendingPathComponent(
+        "attachments"
+      ).appendingPathComponent(id.uuidString.lowercased())
+    else { return }
+    var put = URLRequest(url: url, timeoutInterval: settings.request.timeoutInterval)
+    put.httpMethod = "PUT"
+    put.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+    put.setValue(item.contentType, forHTTPHeaderField: "Content-Type")
+    put.httpBody = item.data
+    upload = session.dataTask(with: put) { [weak self] _, response, error in
+      let status = error == nil ? (response as? HTTPURLResponse)?.statusCode : nil
+      self?.queue.async { [weak self] in
+        guard let self, var item = self.held[id] else { return }
+        self.upload = nil
+        if self.shouldRetry(status), item.attempts < 4 {
+          item.due = .now() + self.retryDelay(item.attempts)
+          item.attempts += 1
+          self.held[id] = item
+        } else {
+          self.held[id] = nil
+        }
+        self.pumpUploads()
+      }
+    }
+    upload?.resume()
+  }
+
   private func pump() {
     let active = Set(box.batches.map(\.id))
     waiters.removeAll { ids, continuation in
@@ -1012,26 +1078,39 @@ public final class DuckpanelClient: @unchecked Sendable {
     sending = true
     var post = request
     post.httpBody = batch.body
-    session.dataTask(with: post) { _, response, error in
+    session.dataTask(with: post) { data, response, error in
       let status = error == nil ? (response as? HTTPURLResponse)?.statusCode : nil
-      self.queue.async { self.complete(batch.id, status: status) }
+      self.queue.async { self.complete(batch.id, status: status, data: data) }
     }.resume()
   }
 
-  private func complete(_ id: UUID, status: Int?) {
+  private func complete(_ id: UUID, status: Int?, data: Data?) {
     guard !closed else { return }
     sending = false
     if let index = box.batches.firstIndex(where: { $0.id == id }) {
-      if status == nil || status == 429 || (500...599).contains(status ?? 0) {
+      if shouldRetry(status) {
         let attempts = box.batches[index].attempts
-        let delay = Double(min(300, 1 << attempts)) * Double.random(in: 0.8...1.2)
+        let delay = retryDelay(attempts)
         box.batches[index].attempts = min(9, attempts + 1)
         box.batches[index].due = .now() + delay
       } else {
-        box.batches.remove(at: index)
+        let batch = box.batches.remove(at: index)
+        if !batch.attachments.isEmpty, let status, (200...299).contains(status), let data,
+          let answer = try? JSONSerialization.jsonObject(with: data) as? Report,
+          let entries = answer["attachments"] as? [Report]
+        {
+          for entry in entries {
+            guard let name = entry["id"] as? String, let id = UUID(uuidString: name),
+              batch.attachments.contains(id), let token = entry["token"] as? String, !token.isEmpty
+            else { continue }
+            held[id]?.token = token
+          }
+        }
       }
       save()
     }
+    sweepAttachments()
+    pumpUploads()
     for i in waiters.indices { waiters[i].0.remove(id) }
     pump()
   }

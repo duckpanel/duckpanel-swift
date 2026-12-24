@@ -30,6 +30,9 @@ struct Attachment {
   let contentType: String
   let data: Data
   let capturedAt: Int64
+  var token: String?
+  var attempts = 0
+  var due = DispatchTime.now()
   var descriptor: Report {
     ["id": id.uuidString.lowercased(), "kind": kind.rawValue, "bytes": data.count]
   }

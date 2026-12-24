@@ -16,8 +16,22 @@ final class Server: @unchecked Sendable {
   let statuses: [Int]
   let prefix: String
   let stopped = AsyncStream.makeStream(of: Void.self)
+  struct Put {
+    let header: String
+    let body: Data
+    let time = ContinuousClock.now
+  }
+  private var uploads = [Put]()
+  var puts: [Put] { queue.sync { uploads } }
+  let uploadStatuses: [Int]
+  let answer: (Data) -> String
   let echo: Bool
-  init(_ statuses: [Int] = [], prefix: String = "", echo: Bool = false) throws {
+  init(
+    _ statuses: [Int] = [], prefix: String = "", echo: Bool = false, uploadStatuses: [Int] = [],
+    answer: @escaping (Data) -> String = { _ in "" }
+  ) throws {
+    self.uploadStatuses = uploadStatuses
+    self.answer = answer
     self.echo = echo
     self.statuses = statuses
     self.prefix = prefix
@@ -61,7 +75,8 @@ final class Server: @unchecked Sendable {
       let bytes = partial + data
       guard let split = bytes.range(of: Data("\r\n\r\n".utf8)) else { return self.read(c, bytes) }
       let header = String(decoding: bytes[..<split.lowerBound], as: UTF8.self)
-      if !echo { #expect(header.hasPrefix("POST \(self.prefix)/v1/batch?key=a%2Bb ")) }
+      let put = !echo && header.hasPrefix("PUT ")
+      if !echo && !put { #expect(header.hasPrefix("POST \(self.prefix)/v1/batch?key=a%2Bb ")) }
       let length = header.lowercased().components(separatedBy: "content-length: ").dropFirst().last?
         .prefix(
           while: { $0.isNumber })
@@ -69,8 +84,14 @@ final class Server: @unchecked Sendable {
       guard body.count == Int(String(length ?? (echo ? "0" : ""))) else {
         return self.read(c, bytes)
       }
-      let status = self.bodies.count < self.statuses.count ? self.statuses[self.bodies.count] : 200
-      self.bodies.append(echo ? bytes : body)
+      let status: Int
+      if put {
+        status = uploads.count < uploadStatuses.count ? uploadStatuses[uploads.count] : 200
+        uploads.append(Put(header: header, body: body))
+      } else {
+        status = self.bodies.count < self.statuses.count ? self.statuses[self.bodies.count] : 200
+        self.bodies.append(echo ? bytes : body)
+      }
       if status == 0 {
         self.queue.asyncAfter(deadline: .now() + 3) { c.cancel() }
         return
@@ -78,7 +99,7 @@ final class Server: @unchecked Sendable {
       var extra = ""
       if echo && status == 401 { extra = "WWW-Authenticate: Basic realm=\"test\"\r\n" }
       if echo && status == 302 { extra = "Location: /next\r\n" }
-      let reply = echo ? "answer" : ""
+      let reply = echo ? "answer" : (put ? "" : answer(body))
       c.send(
         content: Data(
           "HTTP/1.1 \(status) Result\r\n\(extra)Content-Length: \(reply.utf8.count)\r\nConnection: close\r\n\r\n\(reply)"

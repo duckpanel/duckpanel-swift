@@ -1,7 +1,16 @@
 import CryptoKit
 import Foundation
 
+extension WireEvent {
+  var attachmentIDs: [UUID] {
+    guard let props = object["props"] as? Report, let items = props["$attachments"] as? [Report]
+    else { return [] }
+    return items.compactMap { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) }
+  }
+}
+
 struct Batch {
+  var attachments: [UUID] = []
   let id = UUID()
   let body: Data
   let count: Int
@@ -38,7 +47,8 @@ struct Outbox {
     while !rows.isEmpty {
       let events = Array(rows.prefix(size))
       guard let data = Wire.batch(events, dropped: dropped), let body = gzip(data) else { return }
-      batches.append(Batch(body: body, count: events.count))
+      batches.append(
+        Batch(attachments: events.flatMap(\.attachmentIDs), body: body, count: events.count))
       rows.removeFirst(events.count)
       dropped = 0
     }
