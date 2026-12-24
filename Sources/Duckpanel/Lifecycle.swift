@@ -12,27 +12,34 @@ final class Lifecycle: @unchecked Sendable {
   private let center: NotificationCenter
   private let tokens: [NSObjectProtocol]
 
-  init(center: NotificationCenter, notify: @escaping @Sendable () -> Void) {
+  enum Event { case active, inactive, terminate }
+  init(center: NotificationCenter, notify: @escaping @Sendable (Event) -> Void) {
     self.center = center
-    let names: [Notification.Name]
+    let names: [(Notification.Name, Event)]
     #if os(watchOS)
       if #available(watchOS 9, *) {
-        names = [WKApplication.didEnterBackgroundNotification]
+        names = [(WKApplication.didEnterBackgroundNotification, .inactive)]
       } else {
         names = []
       }
     #elseif canImport(UIKit)
       names = [
-        UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification,
-        UIApplication.willResignActiveNotification,
+        (UIApplication.didEnterBackgroundNotification, .inactive),
+        (UIApplication.willTerminateNotification, .terminate),
+        (UIApplication.willResignActiveNotification, .inactive),
+        (UIApplication.didBecomeActiveNotification, .active),
       ]
     #elseif canImport(AppKit)
-      names = [NSApplication.didResignActiveNotification, NSApplication.willTerminateNotification]
+      names = [
+        (NSApplication.didResignActiveNotification, .inactive),
+        (NSApplication.willTerminateNotification, .terminate),
+        (NSApplication.didBecomeActiveNotification, .active),
+      ]
     #else
       names = []
     #endif
-    tokens = names.map { name in
-      center.addObserver(forName: name, object: nil, queue: nil) { _ in notify() }
+    tokens = names.map { name, event in
+      center.addObserver(forName: name, object: nil, queue: nil) { _ in notify(event) }
     }
   }
 

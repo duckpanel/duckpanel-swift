@@ -13,6 +13,7 @@ public struct DuckpanelOptions {
   public var storageDirectory: URL?
   /// Controls automatic hooks on platforms that provide them. Manual capture stays available.
   public var captureErrors = true
+  package var exitRecordSource: ExitRecords.Source?
   /// Automatic performance measurements. Each kind is enabled by default.
   public struct Performance: Sendable {
     public var appStart: Bool
@@ -215,6 +216,9 @@ public final class DuckpanelClient: @unchecked Sendable {
     let networkName: (@Sendable (String, String, String) -> String?)?
     let hangThresholdMs: Int
     let hangErrorMs: Int
+    var runFile: URL { file.deletingPathExtension().appendingPathExtension("run") }
+    let bundle: Bundle
+    let exitRecordSource: ExitRecords.Source?
     var hangFile: URL { file.deletingPathExtension().appendingPathExtension("hang") }
     let sampleRate: Double
     let captureErrors: Bool
@@ -232,6 +236,27 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var session: URLSession?
   private var box = Outbox()
   private var sending = false
+  private var run: ExitRecords.Run? {
+    didSet {
+      guard let run, let settings else { return }
+      do { try JSONEncoder().encode(run).write(to: settings.runFile, options: .atomic) } catch {
+        try? FileManager.default.removeItem(at: settings.runFile)
+      }
+    }
+  }
+  private func beginRun(_ initial: ExitRecords.Run) {
+    #if !os(watchOS)
+      run = initial
+
+    #endif
+  }
+  private func markEnded() {
+    if DispatchQueue.getSpecific(key: queueKey) == nil {
+      queue.sync { markEnded() }
+      return
+    }
+    run?.ended = true
+  }
   private var lifecycle: Lifecycle?
   private var closed = false
   private var timer: DispatchSourceTimer?
@@ -290,7 +315,8 @@ public final class DuckpanelClient: @unchecked Sendable {
     let config = Settings(
       attachments: Attachments(o),
       performance: o.performance, base: base, networkName: o.networkName,
-      hangThresholdMs: threshold, hangErrorMs: errorMs,
+      hangThresholdMs: threshold, hangErrorMs: errorMs, bundle: o.bundle,
+      exitRecordSource: o.exitRecordSource,
       sampleRate: rate.isFinite ? clamp(rate, 0...1, "performanceSampleRate") : 1,
       captureErrors: captureErrors, metadata: metadata, beforeSend: o.beforeSend,
       ttl: TTL.validate(o.ttl, now: o.clock()) { warnings.append($0) },
@@ -299,8 +325,8 @@ public final class DuckpanelClient: @unchecked Sendable {
       interval: clamp(o.flushInterval, 1...600, "flushInterval"),
       file: Outbox.file(directory: o.storageDirectory, key: key), request: post,
       monotonicClock: o.monotonicClock, clock: o.clock)
-    let lifecycle = Lifecycle(center: o.notificationCenter) { [weak self] in
-      self?.background()
+    let lifecycle = Lifecycle(center: o.notificationCenter) { [weak self] event in
+      self?.lifecycleEvent(event)
     }
     clockLock.lock()
     defer { clockLock.unlock() }
@@ -573,12 +599,14 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
   }
 
-  private func background() {
+  private func lifecycleEvent(_ event: Lifecycle.Event) {
     if DispatchQueue.getSpecific(key: queueKey) == nil {
-      queue.sync { background() }
+      queue.sync { lifecycleEvent(event) }
       return
     }
     guard lifecycle != nil else { return }
+    if event == .terminate { run?.ended = true } else { run?.foreground = event == .active }
+    if event == .active { return }
     endWindow()
     save()
     Lifecycle.send(self)
@@ -591,6 +619,8 @@ public final class DuckpanelClient: @unchecked Sendable {
       return
     }
     guard !closed else { return }
+    run?.ended = true
+    run = nil
     closed = true
     clearHang()
     clearAttachments()
@@ -624,8 +654,16 @@ public final class DuckpanelClient: @unchecked Sendable {
     optedOut = box.choice ?? defaultOut
     updateMeasuring()
     if optedOut { discard() }
+    #if !os(watchOS)
+      if config.captureErrors { atexit_b { [weak self] in self?.markEnded() } }
+    #endif
     if config.captureErrors && !optedOut {
-      if let report = FatalWriter.recover(file) {
+      let initial = ExitRecords.Run.start(config.bundle)
+      if let report = FatalWriter.recover(file)
+        ?? ExitRecords.recover(
+          config.runFile, current: initial, platform: automatic["$platform"] ?? "",
+          hang: config.hangFile, source: config.exitRecordSource, metadata: config.metadata)
+      {
         _ = submit(report, settings: config)
       } else if config.hangErrorMs > 0, let data = try? Data(contentsOf: config.hangFile),
         let hang = try? JSONSerialization.jsonObject(with: data) as? Report
@@ -633,9 +671,11 @@ public final class DuckpanelClient: @unchecked Sendable {
         _ = submit(hang, settings: config)
       }
       CrashCapture.clear(file)
+      beginRun(initial)
       installWriter(config)
     } else {
       CrashCapture.clear(file)
+      try? FileManager.default.removeItem(at: config.runFile)
       try? FileManager.default.removeItem(at: FatalWriter.path(file))
     }
     try? FileManager.default.removeItem(at: config.hangFile)
@@ -719,9 +759,12 @@ public final class DuckpanelClient: @unchecked Sendable {
         self.discard()
         self.fatalWriter = nil
         if let settings = self.settings {
+          self.run = nil
+          try? FileManager.default.removeItem(at: settings.runFile)
           try? FileManager.default.removeItem(at: FatalWriter.path(settings.file))
         }
       } else if let settings = self.settings, settings.captureErrors, self.fatalWriter == nil {
+        self.beginRun(.start(settings.bundle))
         self.installWriter(settings)
       }
       self.save()
@@ -773,6 +816,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       currentScreen = screen
       // Opted out keeps the screen for later reports but measures and records nothing.
       if optedOut { return }
+      run?.screen = screen
       if let start { DispatchQueue.main.async { [weak self] in self?.measuring?.screen(start) } }
       errors.track(screen, kind: "screen", props: [:], time: settings.clock())
       if let crumb = errors.trail.last { fatalWriter?.append(crumb) }

@@ -60,6 +60,7 @@ final class FatalWriter {
     guard fields.count >= 3, let crumbs = fields.last else { return nil }
     let signal = fields[0] == Data([0xff]) + Data("SIG".utf8)
     let offset = signal ? 1 : 0
+    guard fields.contains(where: { !$0.isEmpty }) else { return nil }
     report["$error_type"] = String(decoding: fields[offset], as: UTF8.self)
     report["$error_message"] = String(decoding: fields[offset + 1], as: UTF8.self)
     report["$mechanism"] = signal ? "signal" : "exception"
