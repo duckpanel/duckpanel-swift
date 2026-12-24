@@ -35,3 +35,8 @@ duckpanel contract 1.2.
 - Opt in to screenshots and unified logs on error reports. watchOS supports logs only.
 - Exclude screens, mask sensitive views and filter attachments before upload.
 - Log attachments no longer repeat a log entry the system returns twice.
+- Capture fatal signals on iOS, macOS, tvOS and visionOS and upload dSYMs
+  from an Xcode Run Script phase with `tools/upload-symbols.sh`.
+- Report long hangs as errors with `hangErrorMs` and recover interrupted
+  hangs as fatal errors on the next launch.
+- Infer probable out-of-memory kills on iOS, tvOS and visionOS devices.

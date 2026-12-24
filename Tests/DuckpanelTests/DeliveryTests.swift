@@ -25,13 +25,16 @@ final class Server: @unchecked Sendable {
   var puts: [Put] { queue.sync { uploads } }
   let uploadStatuses: [Int]
   let answer: (Data) -> String
+  typealias Route = (String, Data?) -> (Int, String)?
+  let route: Route?
   let echo: Bool
   init(
     _ statuses: [Int] = [], prefix: String = "", echo: Bool = false, uploadStatuses: [Int] = [],
-    answer: @escaping (Data) -> String = { _ in "" }
+    answer: @escaping (Data) -> String = { _ in "" }, route: Route? = nil
   ) throws {
     self.uploadStatuses = uploadStatuses
     self.answer = answer
+    self.route = route
     self.echo = echo
     self.statuses = statuses
     self.prefix = prefix
@@ -69,12 +72,34 @@ final class Server: @unchecked Sendable {
     o.logger = { [weak self] message in self?.queue.sync { self?.warnings.append(message) } }
     return o
   }
+  private func serve(
+    _ c: NWConnection, _ header: String, _ bytes: Data, _ length: Int, _ route: @escaping Route
+  ) {
+    if let (status, reply) = route(header, nil)
+      ?? (bytes.count >= length ? route(header, bytes) : nil)
+    {
+      let response =
+        "HTTP/1.1 \(status) Result\r\nRetry-After: 0\r\nContent-Length: \(reply.utf8.count)\r\nConnection: close\r\n\r\n\(reply)"
+      c.send(content: Data(response.utf8), completion: .contentProcessed { _ in c.cancel() })
+    } else {
+      c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
+        guard let data else { return }
+        self?.serve(c, header, bytes + data, length, route)
+      }
+    }
+  }
   func read(_ c: NWConnection, _ partial: Data) {
     c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
       guard let self, let data else { return }
       let bytes = partial + data
       guard let split = bytes.range(of: Data("\r\n\r\n".utf8)) else { return self.read(c, bytes) }
       let header = String(decoding: bytes[..<split.lowerBound], as: UTF8.self)
+      if let route {
+        let length = header.lowercased().components(separatedBy: "content-length: ").dropFirst()
+          .first?.prefix { $0.isNumber }
+        serve(c, header, Data(bytes[split.upperBound...]), Int(length ?? "0") ?? 0, route)
+        return
+      }
       let put = !echo && header.hasPrefix("PUT ")
       if !echo && !put { #expect(header.hasPrefix("POST \(self.prefix)/v1/batch?key=a%2Bb ")) }
       let length = header.lowercased().components(separatedBy: "content-length: ").dropFirst().last?

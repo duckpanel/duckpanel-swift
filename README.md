@@ -206,13 +206,86 @@ In a Swift `catch` block, call:
 client.captureError(error, context: ["operation": "export"])
 ```
 
-By default, Duckpanel installs an uncaught Objective-C exception handler with
+Except on watchOS, Duckpanel installs an uncaught Objective-C exception handler with
 `NSSetUncaughtExceptionHandler`. It saves a fatal report synchronously, then
 calls the previous handler. Duckpanel sends the report on the next launch.
 Set `options.captureErrors = false` before initialization to disable automatic
-capture. Manual capture remains available. Duckpanel installs no POSIX signal
-handlers and does not yet capture Swift runtime traps such as `fatalError`
-or failed force-unwraps.
+capture. Manual capture remains available.
+
+The error's message is sent as it is. To remove anything private from it, edit
+`$error_message` in `beforeSend`.
+
+## Native crashes
+
+On iOS, macOS, tvOS and visionOS, Duckpanel catches `SIGSEGV`, `SIGBUS`,
+`SIGILL`, `SIGFPE`, `SIGTRAP`, `SIGABRT` and `SIGSYS`. A debugger sees the
+crash first. Duckpanel installs no crash handlers on watchOS.
+
+On iOS, macOS and visionOS, Duckpanel sets up an alternate signal stack
+on the main thread only, once the main queue runs the setup block. It uses
+an existing alternate stack if present. A stack overflow can prevent the
+handler from running before setup or on other threads. On tvOS Duckpanel
+sets up no alternate stack, so stack overflows can go unreported on any thread.
+
+Duckpanel calls an earlier signal handler after its own. If a library
+replaces Duckpanel's handler, that library decides whether to call it.
+Without that call, Duckpanel records nothing. Closing Duckpanel leaves
+the replacement in place.
+
+Native frames carry library names and addresses, never on-disk paths.
+Native crashes and hangs have no screenshot or log attachments.
+
+## Hang errors
+
+Except on watchOS, a long main-thread hang can also produce a `Hang` error.
+`options.hangErrorMs` defaults to 2000 ms. Zero or less disables the error.
+Duckpanel raises a positive value below `hangThresholdMs` to that threshold
+and logs a warning. Setting `performance.hangs` to `false` disables both
+the measurement and the error. Setting `captureErrors` to `false` disables
+the error while leaving measurement available.
+
+The sampler waits until the error limit, then reads the main thread's stack
+once per hang. The pause is expected to last microseconds. Sampling is
+disabled when a debugger is detected. If you initialize the SDK off the main
+thread, a hang that begins before the first watchdog tick has no stack.
+If the app is killed while a sampled hang is still in progress, Duckpanel
+reports a fatal `Hang` on the next launch.
+
+## Exit records
+
+On iOS, tvOS and visionOS, Duckpanel can report a probable out-of-memory
+kill on the next launch. The previous run must have started without a
+debugger, last been in the foreground and left no clean exit, crash or
+saved hang. The app version, build, OS build and boot session must all be
+known and unchanged. This inference is unproven on a real device so far.
+
+Duckpanel skips this inference in simulators and for iPad and Catalyst
+apps running on a Mac. On macOS a Force Quit looks the same as a memory
+kill. Neither macOS nor watchOS supports this inference.
+
+Duckpanel sends at most one fatal report per death. A crash takes precedence over an exit
+record, which takes precedence over a saved hang.
+
+## Readable native crashes
+
+Keep **DWARF with dSYM File** as the Debug Information Format for Release.
+Add a Run Script phase after dSYM generation in your app target.
+
+```sh
+"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/duckpanel-swift/tools/upload-symbols.sh"
+```
+
+Supply `DUCKPANEL_UPLOAD_TOKEN` through the environment or a private build
+setting. Never commit it. Set `DUCKPANEL_URL` for a self-hosted service.
+With user script sandboxing enabled, add `$(DWARF_DSYM_FOLDER_PATH)` as an
+input folder or disable sandboxing for the phase.
+
+The script checks each symbol file and uploads missing files. Without a
+token or dSYMs it skips the upload. Failures produce build warnings.
+For a manual upload with Node, the JS CLI command is
+`duckpanel symbols upload <path…> [--url U] [--wait [--timeout S]]`.
+For Apple libraries, expect names supplied by the device or a library
+name and address.
 
 ## Screenshots and logs
 
