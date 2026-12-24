@@ -654,10 +654,10 @@ public final class DuckpanelClient: @unchecked Sendable {
         warn("duckpanel: screen name truncated to 200 Unicode scalars")
       }
       currentScreen = screen
+      if let start { DispatchQueue.main.async { [weak self] in self?.measuring?.screen(start) } }
       errors.track(screen, kind: "screen", props: [:], time: settings.clock())
       if let crumb = errors.trail.last { fatalWriter?.append(crumb) }
     }
-    if let start { onMain { [weak self] in self?.measuring?.screen(start) } }
   }
 
   /// For apps that route by URL or deep link. Replaces IDs with * and drops the query and fragment.

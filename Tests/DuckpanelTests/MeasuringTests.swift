@@ -39,18 +39,21 @@ private final class TestTime: @unchecked Sendable {
   defer { client.close() }
   await settle(client)
   client.screen("")
+  await settle(client)
   #expect(ticks.starts == 0)
   if replace {
     client.screen("First")
     time.set(1100)
   }
   client.screen("Home")
+  await settle(client)
   time.set(replace ? 1340 : 1240)
   ticks.fire?()
   #expect(ticks.fire == nil)
   if let resign = Measuring.resign {
     options.notificationCenter.post(name: resign, object: nil)
     client.screen("Inactive")
+    await settle(client)
     #expect(ticks.starts == 1)
   }
   await client.flush()
@@ -86,12 +89,14 @@ private final class TestTime: @unchecked Sendable {
   let measuring = try #require(client.measuring)
   if mode == "close" {
     client.screen("Pending")
+    await settle(client)
     #expect(ticks.fire != nil)
     client.close()
     await settle(client)
   }
   if let active = Measuring.active { options.notificationCenter.post(name: active, object: nil) }
   client.screen("Off")
+  await settle(client)
   #expect(ticks.starts == (mode == "close" ? 1 : 0))
   #expect(ticks.fire == nil)
   #expect(measuring.source == nil)
@@ -100,6 +105,7 @@ private final class TestTime: @unchecked Sendable {
     client.optIn()
     await settle(client)
     client.screen("On")
+    await settle(client)
     #expect(ticks.fire != nil)
     client.optOut()
     await settle(client)
@@ -117,7 +123,7 @@ private final class TestTime: @unchecked Sendable {
   var options = server.options
   options.tickSource = { ticks }
   options.beforeSend = { _ in
-    signal.finish()
+    signal.yield(())
     release.wait()
     return nil
   }
@@ -125,8 +131,14 @@ private final class TestTime: @unchecked Sendable {
   defer { client.close() }
   await settle(client)
   DispatchQueue.global().async { client.captureError("blocked") }
-  for await _ in entered {}
+  var iterator = entered.makeAsyncIterator()
+  _ = await iterator.next()
   client.screen("Home")
+  #expect(ticks.starts == 0)
+  release.signal()
+  await settle(client)
+  DispatchQueue.global().async { client.captureError("blocked tick") }
+  _ = await iterator.next()
   ticks.fire?()
   release.signal()
   await client.flush()
@@ -144,6 +156,7 @@ private final class TestTime: @unchecked Sendable {
   defer { client.close() }
   await settle(client)
   client.screen("Home")
+  await settle(client)
   let deadline = DispatchTime.now() + 10
   while client.measuring?.source != nil && DispatchTime.now() < deadline {
     try await Task.sleep(nanoseconds: 10_000_000)
@@ -155,4 +168,37 @@ private final class TestTime: @unchecked Sendable {
 @MainActor @Test func nextTurnLoad() async throws { try await checkSource { NextTurn() } }
 #if canImport(UIKit) && !os(watchOS)
   @MainActor @Test func displayLinkLoad() async throws { try await checkSource { DisplayTicks() } }
+#endif
+
+@MainActor @Test func rejectedScreenDoesNotStartTicks() async throws {
+  let server = try Server()
+  defer { server.stop() }
+  var options = server.options
+  let ticks = Ticks()
+  options.tickSource = { ticks }
+  options.optOutByDefault = true
+  let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+  defer { client.close() }
+  await settle(client)
+  // Keep the hook live to isolate the client's acceptance check.
+  client.measuring?.update([.screenLoad])
+  client.screen("Rejected")
+  await settle(client)
+  #expect(ticks.starts == 0)
+}
+
+#if os(macOS)
+  @MainActor @Test func screenBeforeAppActivation() throws {
+    let center = NotificationCenter()
+    let ticks = Ticks()
+    let client = DuckpanelClient()
+    let measuring = Measuring(client: client, center: center, clock: { 0 }, factory: { ticks })
+    defer { measuring.close() }
+    measuring.update([.screenLoad], initiallyActive: false)
+    measuring.screen(0)
+    #expect(ticks.starts == 0)
+    center.post(name: try #require(Measuring.active), object: nil)
+    measuring.screen(1)
+    #expect(ticks.starts == 1)
+  }
 #endif

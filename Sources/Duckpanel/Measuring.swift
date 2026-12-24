@@ -120,12 +120,12 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
       guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
       return UIApplication.shared.applicationState == .active
     #else
-      return NSApp?.isActive
+      return NSApp?.isActive ?? (Bundle.main.bundleURL.pathExtension == "app" ? false : nil)
     #endif
   }
 
-  func update(_ kinds: Set<DuckpanelClient.PerformanceKind>) {
-    guard kinds.contains(.screenLoad), let active = hostActive() else {
+  func update(_ kinds: Set<DuckpanelClient.PerformanceKind>, initiallyActive: Bool? = nil) {
+    guard kinds.contains(.screenLoad), let active = initiallyActive ?? hostActive() else {
       close()
       return
     }
