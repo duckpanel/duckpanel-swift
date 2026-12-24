@@ -89,6 +89,7 @@
       #if os(macOS)
         root.layoutSubtreeIfNeeded()
         window.display()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
       #else
         root.layoutIfNeeded()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
