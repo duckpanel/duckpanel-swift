@@ -458,3 +458,22 @@ func appStarts(mode: String) async throws {
   #expect(props.compactMap { $0["$screen_name"] as? String } == (prewarmed ? [] : ["Launch"]))
   #expect(props.compactMap { $0["$duration_ms"] as? Int } == (prewarmed ? [] : [250]))
 }
+
+// Turning measuring off during launch ends the launch window: a later screen while inactive is not
+// held until the app becomes active.
+@MainActor @Test func closeEndsLaunchWindow() throws {
+  guard let active = Measuring.active else { return }
+  let center = NotificationCenter()
+  let ticks = Ticks()
+  let client = DuckpanelClient()
+  let measuring = Measuring(
+    client: client, center: center, clock: { 0 }, factory: { ticks },
+    launch: .init(candidate: true, prewarmed: false, start: nil))
+  defer { measuring.close() }
+  measuring.update([.screenLoad])
+  measuring.update([])
+  measuring.update([.screenLoad], initiallyActive: false)
+  measuring.screen(0)
+  center.post(name: active, object: nil)
+  #expect(ticks.starts == 0)
+}

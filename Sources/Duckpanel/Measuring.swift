@@ -327,6 +327,7 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
   }
 
   func close() {
+    launching = false
     enabled = false
     appEnabled = false
     framesEnabled = false
