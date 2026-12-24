@@ -126,7 +126,12 @@ static void handle(int sig, siginfo_t *info, void *uap) {
     if (old->sa_handler == SIG_DFL || old->sa_handler == SIG_IGN ||
         old->sa_sigaction == handle) return;
     // A later reporter may have saved us before a close and reopen.
-    if (atomic_exchange(&chained, true)) return;
+    if (atomic_exchange(&chained, true)) {
+        // Retrying a faulting instruction must not re-enter that reporter.
+        struct sigaction action = { .sa_handler = SIG_DFL };
+        sigaction(sig, &action, NULL);
+        return;
+    }
     if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig, info, uap);
     else old->sa_handler(sig);
 }

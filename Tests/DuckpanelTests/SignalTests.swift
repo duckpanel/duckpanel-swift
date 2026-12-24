@@ -16,9 +16,9 @@
     var byte: UInt8 = 1
     _ = write(marker, &byte, 1)
   }
-  private func action() -> sigaction {
+  private func action(_ sig: Int32 = SIGABRT) -> sigaction {
     var result = sigaction()
-    sigaction(SIGABRT, nil, &result)
+    sigaction(sig, nil, &result)
     return result
   }
 
@@ -43,7 +43,8 @@
   }
 
   private enum Scenario: String, CaseIterable {
-    case segv, abortOnly, exception, previous, later, laterClosed, chain, reopened, disabled, out,
+    case segv, abortOnly, exception, previous, later, laterClosed, chain, reopened, reopenedSegv,
+      disabled, out,
       closed,
       two, header
     #if DEBUG
@@ -64,7 +65,9 @@
     setenv("DP_SIGNAL_URL", options.endpoint!.absoluteString, 1)
     setenv("DP_SIGNAL_CASE", scenario.rawValue, 1)
     defer { for key in ["DP_SIGNAL_DIR", "DP_SIGNAL_URL", "DP_SIGNAL_CASE"] { unsetenv(key) } }
-    let sig = scenario == .segv ? SIGSEGV : scenario.rawValue == "trap" ? SIGTRAP : SIGABRT
+    let sig =
+      [.segv, .reopenedSegv].contains(scenario)
+      ? SIGSEGV : scenario.rawValue == "trap" ? SIGTRAP : SIGABRT
     await #expect(
       processExitsWith: scenario == .header
         ? .success : .signal(scenario.rawValue == "fault" ? SIGSEGV : sig)
@@ -98,21 +101,25 @@
       case .later, .laterClosed:
         signal(SIGABRT, mark)
         if mode == .laterClosed { client.close() }
-      case .chain, .reopened:
-        savedAction = action()
+      case .chain, .reopened, .reopenedSegv:
+        let signalNumber = mode == .reopenedSegv ? SIGSEGV : SIGABRT
+        savedAction = action(signalNumber)
         var next = sigaction()
         next.sa_flags = SA_SIGINFO
         next.__sigaction_u.__sa_sigaction = { s, i, u in
           mark(s)
           savedAction.__sigaction_u.__sa_sigaction?(s, i, u)
         }
-        sigaction(SIGABRT, &next, nil)
-        if mode == .reopened {
+        sigaction(signalNumber, &next, nil)
+        if mode != .chain {
           client.close()
           let reopened = Duckpanel.initialize(projectKey: "a+b", options: o)
           await reopened.saved()
           alarm(5)
-          withExtendedLifetime(reopened) { abort() }
+          withExtendedLifetime(reopened) {
+            if mode == .reopenedSegv { crashHere(UnsafeMutablePointer(bitPattern: 8)!) }
+            abort()
+          }
         }
       case .out:
         client.optOut()
@@ -128,7 +135,9 @@
       }
       abort()
     }
-    if [.previous, .later, .laterClosed, .chain, .reopened, .disabled, .out, .closed].contains(
+    if [
+      .previous, .later, .laterClosed, .chain, .reopened, .reopenedSegv, .disabled, .out, .closed,
+    ].contains(
       scenario)
     {
       #expect(try Data(contentsOf: server.directory.appendingPathComponent("marker")).count > 0)
