@@ -113,9 +113,11 @@ platform in the table except watchOS 8, where lifecycle hooks are inactive.
 Network measurement works on all platforms, including watchOS 8.
 
 All five switches in `options.performance` default to on. Frame timing
-(`frames`) is on by default as required by the contract. It runs a callback
-at the display's refresh rate while the app is active. Set `frames: false`
-to remove the display link whenever no app start or screen load is pending.
+(`frames`) is on by default as required by the contract. While the app is
+active it runs a display link, a callback on every screen refresh, which keeps
+the display at its full refresh rate and costs some battery. Set
+`frames: false` to remove it; a display link then runs only for the single
+frame that ends an app start or screen load.
 `$frame_stats` groups frame intervals into `$buckets` by `$scene`.
 
 ```swift
@@ -177,7 +179,7 @@ It collects only metrics and forwards the metrics callback to the session delega
 
 `$network_stats` groups timing `$buckets` and failure counts (`$failed`) by
 `$endpoint` and `$method`. The SDK's own calls are never counted. Network
-measurement never reads or sends headers, bodies or query strings. Default
+measurement never reads headers or bodies, and never sends a query string. Default
 endpoint names contain the host and route with IDs replaced by `*`, omitting
 the scheme, credentials, query and fragment.
 
