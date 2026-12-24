@@ -45,6 +45,15 @@ private final class Source: ScreenshotSource, @unchecked Sendable {
   private func run(_ options: DuckpanelOptions, screen: String? = nil, count: Int = 1) throws
     -> [Report]
   {
+    try reports(options) { c in
+      if let screen { c.screen(screen) }
+      for i in 0..<count { c.captureError(String(i / 6)) }
+    }.flatMap { $0["$attachments"] as? [Report] ?? [] }
+  }
+
+  private func reports(_ options: DuckpanelOptions, capture: (DuckpanelClient) -> Void) throws
+    -> [Report]
+  {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -52,11 +61,74 @@ private final class Source: ScreenshotSource, @unchecked Sendable {
     o.storageDirectory = dir
     let c = Duckpanel.initialize(projectKey: "key", options: o)
     defer { c.close() }
-    if let screen { c.screen(screen) }
-    for i in 0..<count { c.captureError(String(i / 6)) }
+    capture(c)
     let box = try Outbox.load(Outbox.file(directory: dir, key: "key"))
-    return box.rows.flatMap { ($0.object["props"] as? Report)?["$attachments"] as? [Report] ?? [] }
+    return box.rows.compactMap { $0.object["props"] as? Report }
   }
+
+  @Test func resetDuringCapture() throws {
+    Self.now += 2000
+    var o = options()
+    o.attachOn = .all
+    o.attachScreenshot = true
+    let rows = try reports(o) { client in
+      source.onCapture = { client.reset() }
+      client.captureError("during reset")
+    }
+    #expect(source.masks.count == 1)
+    #expect(rows.count == 1)
+    #expect(rows.first?["$error_message"] as? String == "during reset")
+    #expect(rows.first?["$attachments"] == nil)
+  }
+
+  @Test func limiterStopsBothSources() throws {
+    var o = options()
+    o.attachOn = .all
+    o.attachScreenshot = true
+    o.attachLogs = true
+    // Leave room for another item so the holding cap cannot hide a limiter failure.
+    o.beforeAttachment = { $0.kind == .screenshot }
+    let rows = try reports(o) { client in
+      for _ in 0..<5 {
+        Self.now += 2000
+        client.captureError("same")
+      }
+      #expect(source.reads == 5 && source.masks.count == 5)
+      Self.now += 2000
+      client.captureError("same")
+      #expect(source.reads == 5 && source.masks.count == 5)
+    }
+    #expect(rows.count == 5)
+  }
+
+  @Test func byteLimitDuringCollection() throws {
+    Self.now += 2000
+    var o = options()
+    o.attachOn = .all
+    o.attachScreenshot = true
+    o.attachLogs = true
+    let sources = try #require(Attachments(o))
+    let items = sources.collect([:], count: 1, bytes: 5_242_879)
+    #expect(source.masks.count == 1 && source.reads == 1)
+    #expect(items.isEmpty)
+  }
+
+  @Test func byteLimitAtCommit() throws {
+    Self.now += 2000
+    var o = options()
+    o.attachOn = .all
+    o.attachScreenshot = true
+    let sources = try #require(Attachments(o))
+    let bytes = 5_242_880 - 42
+    let first = sources.collect([:], count: 1, bytes: bytes)
+    Self.now += 2000
+    let second = sources.collect([:], count: 1, bytes: bytes)
+    #expect(first.count == 1 && second.count == 1)
+    let accepted = Attachments.accepted(first, count: 1, bytes: bytes)
+    let item = try #require(accepted.first)
+    #expect(Attachments.accepted(second, count: 2, bytes: bytes + item.data.count).isEmpty)
+  }
+
   @Test func eligibility() throws {
     var o = options()
     #expect(try run(o).isEmpty)

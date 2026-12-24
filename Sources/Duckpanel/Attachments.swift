@@ -146,6 +146,16 @@ struct Attachments: Sendable {
     return items
   }
 
+  static func accepted(_ items: [Attachment], count: Int, bytes: Int) -> [Attachment] {
+    var total = bytes
+    var accepted = [Attachment]()
+    for item in items where count + accepted.count < 10 && total + item.data.count <= 5_242_880 {
+      accepted.append(item)
+      total += item.data.count
+    }
+    return accepted
+  }
+
   static func logData(_ lines: [String]) -> Data? {
     var kept = [String]()
     var remaining = 262144

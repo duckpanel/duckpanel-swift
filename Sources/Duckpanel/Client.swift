@@ -864,14 +864,9 @@ public final class DuckpanelClient: @unchecked Sendable {
     return { [self] in
       let items = sources.collect(snapshot, count: count, bytes: bytes)
       queue.sync {
-        guard !optedOut, generation == attachmentGeneration else { return }
-        var total = heldBytes
-        var accepted = [Attachment]()
-        for item in items
-        where held.count + accepted.count < 10 && total + item.data.count <= 5_242_880 {
-          accepted.append(item)
-          total += item.data.count
-        }
+        let accepted =
+          generation == attachmentGeneration
+          ? Attachments.accepted(items, count: held.count, bytes: heldBytes) : []
         if !accepted.isEmpty { snapshot["$attachments"] = accepted.map(\.descriptor) }
         record("$error", snapshot, time: time, errorCapture: true, attachments: accepted)
       }
