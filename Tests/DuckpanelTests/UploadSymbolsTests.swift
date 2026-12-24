@@ -9,7 +9,7 @@
     let token = UUID().uuidString
     var calls = [Date]()
     var state: String?
-    var worker = true
+    var putStatus: Int?
     var limited = 0
     var uploads = [Data]()
     var fingerprint = ""
@@ -32,7 +32,7 @@
           #"{"id":"1","state":"\#(state)","reason":null,"debug_ids":[],"fingerprint":"\#(fingerprint)"}"#
         )
       }
-      guard worker else {
+      if putStatus == 503 {
         calls.append(Date())
         return (503, #"{"reason":"worker missing"}"#)
       }
@@ -41,6 +41,11 @@
       #expect(header.hasPrefix("PUT /v1/symbols?name=Test%20App&fingerprint=\(fingerprint) "))
       #expect(header.contains("Content-Encoding: gzip"))
       guard let data = try? gunzip(body) else { return (409, "") }
+      let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+      guard header.hasPrefix("PUT /v1/symbols?name=Test%20App&fingerprint=\(digest) ") else {
+        return (409, "")
+      }
+      if let putStatus { return (putStatus, "") }
       uploads.append(data)
       defer { state = "pending" }
       return (state == nil ? 202 : 200, "")
@@ -63,7 +68,9 @@
       process.arguments = args
       process.currentDirectoryURL = root
       process.environment = [
-        "PATH": "/usr/bin:/bin", "DUCKPANEL_URL": "http://[::1]:\(server.listener.port!.rawValue)",
+        "PATH": "\(root.path):/usr/bin:/bin",
+        "DUCKPANEL_CONTRACT": ProcessInfo.processInfo.environment["DUCKPANEL_CONTRACT"] ?? "",
+        "DUCKPANEL_URL": "http://[::1]:\(server.listener.port!.rawValue)",
         "NO_PROXY": "*", "DUCKPANEL_UPLOAD_TOKEN": token, "DWARF_DSYM_FOLDER_PATH": root.path,
         "DEVELOPER_DIR": ProcessInfo.processInfo.environment["DEVELOPER_DIR"] ?? "",
       ]
@@ -116,12 +123,64 @@
     }
     #expect(try upload() == "warning: duckpanel: slow down\n")
     #expect(server.queue.sync { fake.limited == 2 })
+    func stub(_ name: String, _ source: String) throws {
+      let url = root.appendingPathComponent(name)
+      try ("#!/bin/bash\n" + source).write(to: url, atomically: false, encoding: .utf8)
+      try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    }
+    try stub("sleep", #"echo "sleep $1""#)
+    try stub(
+      "curl",
+      """
+      [[ " $* " == *" --connect-timeout 20 --max-time 600 "* ]] || exit 2
+      [[ -f put ]] || exit 28
+      if [[ " $* " == *" -X PUT "* ]]; then
+        cat >/dev/null
+        exit 28
+      fi
+      echo 404
+      """)
+    #expect(try upload() == "warning: duckpanel: symbol check failed (curl exit 28)\n")
+    try stub("put", "")
+    #expect(try upload() == "warning: duckpanel: symbol upload failed (curl exit 28)\n")
+    try stub("gzip", "exit 7")
+    try stub("curl", "cat >/dev/null; echo 404")
+    #expect(try upload() == "warning: duckpanel: symbol upload failed (gzip exit 7)\n")
+    try fm.removeItem(at: root.appendingPathComponent("gzip"))
+    for delay in ["999", "invalid"] {
+      try stub(
+        "curl",
+        """
+        while [[ $1 != -D && $# -gt 0 ]]; do shift; done
+        echo "Retry-After: \(delay)" > "$2"
+        echo 429
+        """)
+      #expect(try upload() == "sleep 60\nwarning: duckpanel: HTTP 429\n")
+    }
+    try fm.removeItem(at: root.appendingPathComponent("curl"))
+    server.queue.sync {
+      fake.calls = []
+      fake.putStatus = 200
+    }
+    #expect(try upload() == "duckpanel: uploaded\n")
     try fm.copyItem(
       at: root.appendingPathComponent("Test App.dSYM"),
       to: root.appendingPathComponent("Other.dSYM"))
     server.queue.sync {
       fake.state = nil
-      fake.worker = false
+      fake.putStatus = 413
+      fake.calls = []
+    }
+    #expect(try upload() == String(repeating: "warning: duckpanel: HTTP 413\n", count: 2))
+    #expect(server.queue.sync { fake.calls.count == 4 })
+    server.queue.sync {
+      fake.putStatus = 409
+      fake.calls = []
+    }
+    #expect(try upload() == "warning: duckpanel: HTTP 409\n")
+    #expect(server.queue.sync { fake.calls.count == 2 })
+    server.queue.sync {
+      fake.putStatus = 503
       fake.calls = []
     }
     #expect(try upload("invalid") == "warning: duckpanel: bad token\n")

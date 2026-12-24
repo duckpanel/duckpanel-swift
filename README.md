@@ -245,8 +245,10 @@ the measurement and the error. Setting `captureErrors` to `false` disables
 the error while leaving measurement available.
 
 The sampler waits until the error limit, then reads the main thread's stack
-once per hang. The pause is expected to last microseconds. Sampling is
-disabled when a debugger is detected. If you initialize the SDK off the main
+once per hang. The sampler pauses the main thread only while it reads the
+thread’s registers and walks its stack (at most 100 frames). Sampling is
+off if a debugger was attached at the first sample. The sampler checks
+only once. If you initialize the SDK off the main
 thread, a hang that begins before the first watchdog tick has no stack.
 If the app is killed while a sampled hang is still in progress, Duckpanel
 reports a fatal `Hang` on the next launch.

@@ -18,7 +18,7 @@ fi
 url=${DUCKPANEL_URL:-https://ingest.duckpanel.io}
 umask 077
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/duckpanel.XXXXXXXX") || { warn 'cannot create temporary directory'; exit 0; }
-trap 'rm -f "$tmp/auth" "$tmp/files" "$tmp/headers" "$tmp/reply"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/auth" "$tmp/files" "$tmp/headers" "$tmp/reply" "$tmp/status"; rmdir "$tmp"' EXIT
 if [[ $DUCKPANEL_UPLOAD_TOKEN == *$'\n'* || $DUCKPANEL_UPLOAD_TOKEN == *$'\r'* ]] ||
    ! printf 'Authorization: Bearer %s\n' "$DUCKPANEL_UPLOAD_TOKEN" > "$tmp/auth"; then
   warn 'cannot prepare authorization header'
@@ -37,15 +37,26 @@ encode() {
 }
 
 request() {
-  local attempt delay
-  local args=(-q -s --header "@$tmp/auth" -D "$tmp/headers" -o "$tmp/reply" -w '%{http_code}')
+  local attempt delay codes
+  local args=(-q -s --connect-timeout 20 --max-time 600 --header "@$tmp/auth" -D "$tmp/headers" -o "$tmp/reply" -w '%{http_code}')
   for attempt in 1 2; do
     if [[ $1 == GET ]]; then
-      status=$(curl "${args[@]}" "${url%/}/v1/symbols/check?fingerprint=$hash") || return 1
+      status=$(curl "${args[@]}" "${url%/}/v1/symbols/check?fingerprint=$hash") ||
+        { warn "symbol check failed (curl exit $?)"; return 1; }
     else
-      status=$(gzip -c < "$path" | curl "${args[@]}" -X PUT -H 'Content-Encoding: gzip' \
+      gzip -c < "$path" | curl "${args[@]}" -X PUT -H 'Content-Encoding: gzip' \
         -H 'Content-Type: application/octet-stream' -H 'Expect:' --data-binary @- \
-        "${url%/}/v1/symbols?name=$name&fingerprint=$hash") || return 1
+        "${url%/}/v1/symbols?name=$name&fingerprint=$hash" > "$tmp/status"
+      # With pipefail, $? alone cannot distinguish a gzip failure from a curl failure.
+      codes=("${PIPESTATUS[@]}")
+      if (( codes[1] )); then
+        warn "symbol upload failed (curl exit ${codes[1]})"
+        return 1
+      elif (( codes[0] )); then
+        warn "symbol upload failed (gzip exit ${codes[0]})"
+        return 1
+      fi
+      status=$(< "$tmp/status")
     fi
     [[ $status == 429 && $attempt == 1 ]] || return 0
     delay=$(grep -i '^Retry-After:' "$tmp/headers" | sed -E 's/^[^:]+:[[:space:]]*([0-9]+).*/\1/' | tail -1)
@@ -70,7 +81,7 @@ upload() {
   fi
   hash=$(shasum -a 256 < "$path") || { warn 'cannot hash symbol file'; return; }
   hash=${hash%% *}
-  request GET || { warn 'symbol check failed'; return; }
+  request GET || return
   if [[ $status == 200 ]]; then
     state=$(field state)
     case $state in
@@ -82,7 +93,7 @@ upload() {
   fi
   if [[ $status == 404 ]]; then
     name=$(encode "${path##*/}")
-    request PUT || { warn 'symbol upload failed'; return; }
+    request PUT || return
     if [[ $status == 202 || $status == 200 ]]; then
       echo 'duckpanel: uploaded'
       return
