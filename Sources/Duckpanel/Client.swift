@@ -652,7 +652,7 @@ public final class DuckpanelClient: @unchecked Sendable {
   public func screen(_ name: String) {
     let start = name.isEmpty ? nil : clockLock.withLock { measurementClock }?()
     queue.async { [self] in
-      guard ready, !optedOut, let settings else { return }
+      guard ready, let settings else { return }
       guard !name.isEmpty else {
         warn("duckpanel: empty screen name")
         return
@@ -662,6 +662,8 @@ public final class DuckpanelClient: @unchecked Sendable {
         warn("duckpanel: screen name truncated to 200 Unicode scalars")
       }
       currentScreen = screen
+      // Opted out keeps the screen for later reports but measures and records nothing.
+      if optedOut { return }
       if let start { DispatchQueue.main.async { [weak self] in self?.measuring?.screen(start) } }
       errors.track(screen, kind: "screen", props: [:], time: settings.clock())
       if let crumb = errors.trail.last { fatalWriter?.append(crumb) }

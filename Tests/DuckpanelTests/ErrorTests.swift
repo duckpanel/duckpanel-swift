@@ -216,14 +216,15 @@ private typealias Props = [String: Any]
   await c.flush()
   c.reset()
   c.optOut()
-  c.screen("Ignored")
+  // While opted out, screen still sets the current screen, without a crumb.
+  c.screen("Settings")
   c.optIn()
   c.captureError("after")
   await c.flush()
   let reports = try s.events().compactMap { $0["props"] as? Props }
   try #require(reports.count == 4)
   #expect(reports[0]["$screen_name"] == nil)
-  for (i, name) in [(1, "Order 8841"), (2, "/orders/*"), (3, "/orders/*")] {
+  for (i, name) in [(1, "Order 8841"), (2, "/orders/*"), (3, "Settings")] {
     #expect(reports[i]["$screen_name"] as? String == name)
     #expect((reports[i]["$context"] as? Props)?["seen"] as? String == name)
     let trail = try #require(reports[i]["$trail"] as? [Props])
