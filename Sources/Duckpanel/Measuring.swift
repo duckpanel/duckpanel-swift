@@ -17,11 +17,13 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
 }
 
 @MainActor protocol TickSource: AnyObject {
+  var repeats: Bool { get }
   func start(_ tick: @escaping () -> Void)
   func stop()
 }
 
 @MainActor final class NextTurn: TickSource {
+  let repeats = false
   private var callback: (() -> Void)?
   func start(_ tick: @escaping () -> Void) {
     callback = tick
@@ -34,6 +36,7 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
   @available(macOS 14, *)
   @MainActor final class DisplayTicks: NSObject, TickSource {
     private var link: CADisplayLink?
+    var repeats: Bool { link != nil }
     private var callback: (() -> Void)?
     private let fallback = NextTurn()
     private final class Proxy: NSObject {
@@ -128,6 +131,8 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
   }
 
   private static var recordedCold = false
+  private var framesEnabled = false
+  private var previousFrame: Double?
   private var appEnabled = false
   private var cold: Double?
   private var warm: Double?
@@ -177,11 +182,22 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
   func update(_ kinds: Set<DuckpanelClient.PerformanceKind>, initiallyActive: Bool? = nil) {
     let screens = kinds.contains(.screenLoad)
     let starts = kinds.contains(.appStart)
-    guard screens || starts, let active = initiallyActive ?? hostActive() else {
+    var frames = false
+    #if !os(watchOS)
+      if #available(macOS 14, *) {
+        frames = kinds.contains(.frames)
+        #if os(macOS)
+          if frames && factory == nil && NSScreen.main == nil { frames = false }
+        #endif
+      }
+    #endif
+    guard screens || starts || frames, let active = initiallyActive ?? hostActive() else {
       close()
       return
     }
-    guard enabled != screens || appEnabled != starts else { return }
+    guard enabled != screens || appEnabled != starts || framesEnabled != frames else { return }
+    if !frames { previousFrame = nil }
+    framesEnabled = frames
     enabled = screens
     appEnabled = starts
     if !starts {
@@ -202,14 +218,14 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
   }
 
   private func transition(_ name: Notification.Name) {
-    guard enabled == true || appEnabled else { return }
+    guard enabled == true || appEnabled || framesEnabled else { return }
     if name == Self.foreground {
       guard appEnabled else { return }
       cold = nil
       warm = clock()
     } else {
       isActive = name == Self.active
-      if !isActive { cancel() }
+      if !isActive { clearPending() }
     }
     updateTicks()
   }
@@ -225,9 +241,8 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
   }
 
   private func updateTicks() {
-    guard isActive, pending != nil || cold != nil || warm != nil else {
-      source?.stop()
-      source = nil
+    guard isActive, framesEnabled || pending != nil || cold != nil || warm != nil else {
+      stopTicks()
       return
     }
     guard source == nil else { return }
@@ -243,29 +258,41 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
   }
 
   private func tick() {
-    guard source != nil else { return }
+    guard let source else { return }
     let now = clock()
+    let recordingFrames = framesEnabled && source.repeats
+    if recordingFrames {
+      if let previousFrame { client?.recordFrame(now - previousFrame) }
+      previousFrame = now
+    }
     if let cold, factory != nil || !Self.recordedCold {
       if factory == nil { Self.recordedCold = true }
       client?.recordAppStart(ms: now - cold, kind: "cold")
     }
     if let warm { client?.recordAppStart(ms: now - warm, kind: "warm") }
     if let pending { client?.recordScreenLoad(now - pending) }
-    cancel()
+    clearPending()
+    if !recordingFrames { stopTicks() }
   }
 
-  private func cancel() {
+  private func stopTicks() {
+    previousFrame = nil
+    source?.stop()
+    source = nil
+  }
+
+  private func clearPending() {
     cold = nil
     warm = nil
     pending = nil
-    source?.stop()
-    source = nil
   }
 
   func close() {
     enabled = false
     appEnabled = false
-    cancel()
+    framesEnabled = false
+    clearPending()
+    stopTicks()
     for observer in observers { center.removeObserver(observer) }
     observers.removeAll()
   }

@@ -4,6 +4,7 @@ import Testing
 @testable import Duckpanel
 
 @MainActor private final class Ticks: TickSource {
+  let repeats = true
   var fire: (() -> Void)?
   var starts = 0
   func start(_ tick: @escaping () -> Void) {
@@ -32,6 +33,7 @@ private final class TestTime: @unchecked Sendable {
   let ticks = Ticks()
   let time = TestTime()
   var options = server.options
+  options.performance.frames = false
   options.tickSource = { ticks }
   options.notificationCenter = NotificationCenter()
   options.monotonicClock = { time.read() }
@@ -80,6 +82,7 @@ private final class TestTime: @unchecked Sendable {
       appStart: false, screenLoad: false, hangs: false, frames: false, network: false)
   case "rate": options.performanceSampleRate = 0
   case "switch":
+    options.performance.frames = false
     options.performance.screenLoad = false
     options.performance.appStart = false
   case "consent": options.optOutByDefault = true
@@ -128,6 +131,7 @@ private final class TestTime: @unchecked Sendable {
   let release = DispatchSemaphore(value: 0)
   let (entered, signal) = AsyncStream<Void>.makeStream()
   var options = server.options
+  options.performance.frames = false
   options.tickSource = { ticks }
   options.beforeSend = { _ in
     signal.yield(())
@@ -158,6 +162,7 @@ private final class TestTime: @unchecked Sendable {
   let server = try Server()
   defer { server.stop() }
   var options = server.options
+  options.performance.frames = false
   options.tickSource = source
   let client = Duckpanel.initialize(projectKey: "a+b", options: options)
   defer { client.close() }
@@ -222,6 +227,7 @@ func appStarts(mode: String) async throws {
   let center = NotificationCenter()
   var options = server.options
   options.notificationCenter = center
+  options.performance.frames = false
   options.tickSource = { ticks }
   options.monotonicClock = { time.read() }
   options.launch = .init(
@@ -274,3 +280,77 @@ func appStarts(mode: String) async throws {
   #expect(start < now)
   #expect(start > now - 86400)
 }
+
+@MainActor @Test func frameTicks() async throws {
+  let server = try Server()
+  defer { server.stop() }
+  let ticks = Ticks()
+  let time = TestTime()
+  let center = NotificationCenter()
+  var options = server.options
+  options.performance.screenLoad = false
+  options.performance.appStart = false
+  options.notificationCenter = center
+  options.tickSource = { ticks }
+  options.monotonicClock = { time.read() }
+  let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+  defer { client.close() }
+  await settle(client)
+  #if os(watchOS)
+    #expect(ticks.starts == 0)
+  #else
+    guard #available(macOS 14, *) else {
+      #expect(ticks.starts == 0)
+      return
+    }
+    #expect(ticks.starts == 1)
+    for ms in [0.0, 3, 7, 23, 724] {
+      time.set(ms)
+      ticks.fire?()
+    }
+    center.post(name: try #require(Measuring.resign), object: nil)
+    #expect(ticks.fire == nil)
+    center.post(name: try #require(Measuring.active), object: nil)
+    #expect(ticks.starts == 2)
+    time.set(2000)
+    ticks.fire?()
+    await client.saved()
+    time.set(62001)
+    client.checkDue()
+    await client.flush()
+    let rows = try server.events()
+    #expect(rows.count == 1)
+    #expect(rows.first?["event"] as? String == "$frame_stats")
+    let props = rows.first?["props"] as? Report
+    #expect(props?["$scene"] as? String == "unknown")
+    #expect(props?["$buckets"] as? [Int] == [2, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0])
+    client.close()
+    await settle(client)
+    #expect(ticks.fire == nil)
+  #endif
+}
+
+#if canImport(UIKit) && !os(watchOS)
+  @MainActor @Test func displayLinkFrames() async throws {
+    let server = try Server()
+    defer { server.stop() }
+    let time = TestTime()
+    var options = server.options
+    options.tickSource = { DisplayTicks() }
+    options.monotonicClock = { time.read() }
+    let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+    defer { client.close() }
+    await settle(client)
+    let deadline = DispatchTime.now() + 10
+    while DispatchTime.now() < deadline {
+      try await Task.sleep(nanoseconds: 100_000_000)
+      time.set(time.read() + 60001)
+      client.checkDue()
+      await client.flush()
+      if try server.events().contains(where: { $0["event"] as? String == "$frame_stats" }) {
+        return
+      }
+    }
+    Issue.record("No frame summary from display link")
+  }
+#endif
