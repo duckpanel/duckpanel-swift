@@ -180,3 +180,125 @@ private final class PerformanceClock: @unchecked Sendable {
     }
   }
 }
+
+@Test func endpointNames() {
+  let cases = [
+    ("https://api.example.com/users/8841/orders", "api.example.com/users/*/orders"),
+    ("https://API.Example.com/v1/users", "api.example.com/v1/users"),
+    ("https://api.example.com:443/a", "api.example.com/a"),
+    ("http://localhost:8080/items/42?x=1#f", "localhost:8080/items/*"),
+    ("http://localhost:80/items", "localhost/items"),
+    ("https://u:p@api.example.com/x", "api.example.com/x"),
+    (
+      "https://api.example.com/orders/3f2a9c1e-8b7d-4c6a-9e5f-1a2b3c4d5e6f",
+      "api.example.com/orders/*"
+    ),
+    (
+      "https://api.example.com/commits/9fceb02d0ae598e95dc970b74767f19372d61af8",
+      "api.example.com/commits/*"
+    ),
+    ("https://api.example.com/files/deadbeefcafe", "api.example.com/files/deadbeefcafe"),
+    ("https://api.example.com/tokens/abcDEF123456ghiJKL", "api.example.com/tokens/*"),
+    ("https://api.example.com/v2/report-2024", "api.example.com/v2/report-2024"),
+    ("https://api.example.com", "api.example.com/"),
+    ("https://api.example.com/search?q=1", "api.example.com/search"),
+  ]
+  for (url, name) in cases { #expect(Duckpanel.endpointName(url) == name) }
+  for url in ["data:x", "ftp://h/x", "not a url", "http:///x"] {
+    #expect(Duckpanel.endpointName(url) == nil)
+  }
+}
+
+@Test func requestSummaries() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let clock = PerformanceClock()
+  var o = s.options
+  o.monotonicClock = clock.read
+  let privateURL = "https://u:p@h/x/8841?token=s#f"
+  o.networkName = { url, method, name in
+    #expect(method == "GET")
+    switch url {
+    case privateURL:
+      #expect(name == "h/x/*")
+      return name
+    case "https://h/drop": return nil
+    case "https://h/rename": return "renamed"
+    case "https://h/empty": return ""
+    default:
+      Issue.record("Unexpected URL passed to networkName")
+      return name
+    }
+  }
+  let c = Duckpanel.initialize(projectKey: "a+b", options: o)
+  defer { c.close() }
+  func record(_ url: String, _ status: Int? = nil) {
+    c.recordRequest(url: url, method: "get", ms: 10, status: status)
+  }
+  record(privateURL)
+  record("https://h/drop")
+  record("https://h/rename", 503)
+  record("https://h/empty", 404)
+  record("https://h/empty", 404)
+  record("data:x")
+  await c.saved()
+  clock.advance(60000)
+  c.checkDue()
+  await c.flush()
+  let rows = try s.events().compactMap { $0["props"] as? Report }
+  #expect(rows.count == 3)
+  for (name, failed) in ["h/x/*": 1, "renamed": 1, "h/empty": 0] {
+    let row = try #require(rows.first { $0["$endpoint"] as? String == name })
+    #expect(row["$failed"] as? Int == failed)
+    #expect(row["$method"] as? String == "GET")
+  }
+  #expect(s.messages.count == 1)
+  #expect(s.messages.first?.hasPrefix("duckpanel: ") == true)
+  let batches = try s.requests.map(unpack)
+  let body = String(decoding: try JSONSerialization.data(withJSONObject: batches), as: UTF8.self)
+  for secret in ["u:p", "token", "#f"] { #expect(!body.contains(secret)) }
+}
+
+@Test func requestBaseBoundary() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let clock = PerformanceClock()
+  let base = "https://host.example"
+  var o = s.options
+  o.endpoint = URL(string: base)
+  o.monotonicClock = clock.read
+  let c = Duckpanel.initialize(projectKey: "a+b", options: o)
+  defer { c.close() }
+  for suffix in ["", "/v1/batch?key=k", "?x", "#f", ".evil/x"] {
+    c.recordRequest(url: base + suffix, method: "get", ms: 10, status: 200)
+  }
+  await c.saved()
+  clock.advance(60000)
+  c.checkDue()
+  await c.saved()
+  let file = Outbox.file(directory: o.storageDirectory, key: "a+b")
+  var box = try Outbox.load(file)
+  try box.replay(file, warn: o.logger)
+  #expect(box.rows.count == 1)
+  let props = try #require(box.rows.first?.object["props"] as? Report)
+  #expect(props["$endpoint"] as? String == "host.example.evil/x")
+  c.optOut()
+}
+
+@Test func disabledRequestNaming() throws {
+  let s = try Server()
+  defer { s.stop() }
+  for mode in 0...2 {
+    var o = s.options
+    o.networkName = { _, _, _ in
+      Issue.record("Unexpected networkName call")
+      return nil
+    }
+    if mode == 0 { o.performance.network = false }
+    if mode == 1 { o.performanceSampleRate = 0 }
+    let c = Duckpanel.initialize(projectKey: "a+b", options: o)
+    if mode == 2 { c.optOut() }
+    c.recordRequest(url: "https://h/x", method: "get", ms: 1, status: nil)
+    c.close()
+  }
+}

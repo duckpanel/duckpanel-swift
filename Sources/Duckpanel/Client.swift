@@ -38,6 +38,9 @@ public struct DuckpanelOptions {
   public var performanceSampleRate: Double = 1
   /// Minimum unresponsive time in milliseconds. Values below 250 are raised to 250.
   public var hangThresholdMs = 500
+  /// Receives the original URL, uppercase method and default name. Return nil to omit a request.
+  /// Return only a safe label without credentials, query parameters or fragments.
+  public var networkName: (@Sendable (_ url: String, _ method: String, _ name: String) -> String?)?
   public var appVersion: String?
   var bundle = Bundle.main
   var screenSize: @MainActor @Sendable () -> CGSize? = DeviceInfo.screenSize
@@ -77,6 +80,16 @@ public enum Duckpanel {
         let segment = String($0)
         return segment.range(of: id, options: .regularExpression) == nil ? segment : "*"
       }.joined(separator: "/")
+  }
+
+  package static func endpointName(_ url: String) -> String? {
+    guard let parts = URLComponents(string: url), let scheme = parts.scheme?.lowercased(),
+      scheme == "http" || scheme == "https", var name = parts.host?.lowercased(), !name.isEmpty
+    else { return nil }
+    if let port = parts.port, port != (scheme == "https" ? 443 : 80) {
+      name += ":\(port)"
+    }
+    return name + routeName(parts.path.isEmpty ? "/" : parts.path)
   }
 
   public static let defaultEndpoint = "https://ingest.duckpanel.io"
@@ -157,9 +170,12 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var automatic = automaticProperties()
   private var optedOut = false
   private var warn: @Sendable (String) -> Void
+  private var warnedEmptyNetworkName = false
   private var settings: Settings?
   private struct Settings: Sendable {
     let performance: DuckpanelOptions.Performance
+    let base: String
+    let networkName: (@Sendable (String, String, String) -> String?)?
     let hangThresholdMs: Int
     let sampleRate: Double
     let captureErrors: Bool
@@ -224,7 +240,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     let rate = o.performanceSampleRate
     if !rate.isFinite { warnings.append("duckpanel: invalid performanceSampleRate, using 1") }
     let config = Settings(
-      performance: o.performance,
+      performance: o.performance, base: base, networkName: o.networkName,
       hangThresholdMs: clamp(o.hangThresholdMs, 250...Int.max, "hangThresholdMs"),
       sampleRate: rate.isFinite ? clamp(rate, 0...1, "performanceSampleRate") : 1,
       captureErrors: captureErrors, metadata: metadata, beforeSend: o.beforeSend,
@@ -355,17 +371,42 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
   }
 
+  package func recordRequest(url: String, method: String, ms: Double, status: Int?) {
+    queue.async { [self] in
+      guard measures(.network), let settings else { return }
+      let base = settings.base
+      guard url != base, !url.hasPrefix(base + "/"), !url.hasPrefix(base + "?"),
+        !url.hasPrefix(base + "#"), var name = Duckpanel.endpointName(url)
+      else { return }
+      let method = method.uppercased()
+      if let rename = settings.networkName {
+        guard let custom = rename(url, method, name) else { return }
+        if !custom.isEmpty {
+          name = custom
+        } else if !warnedEmptyNetworkName {
+          warnedEmptyNetworkName = true
+          warn("duckpanel: networkName returned an empty string, using the default name")
+        }
+      }
+      addCall(endpoint: name, method: method, ms: ms, status: status)
+    }
+  }
+
   func recordCall(endpoint: String, method: String, ms: Double, status: Int?) {
     queue.async { [self] in
-      guard let duration = summaryValue(ms, .network) else { return }
-      var key = CallKey(endpoint: endpoint, method: method.uppercased())
-      if calls.count >= 50 && calls[key] == nil {
-        key = CallKey(endpoint: "other", method: "OTHER")
-      }
-      let index = Histogram.bucket(Histogram.call, duration)
-      calls[key, default: (Array(repeating: 0, count: 16), 0)].buckets[index] += 1
-      if status.map({ (500..<600).contains($0) }) ?? true { calls[key]?.failed += 1 }
+      addCall(endpoint: endpoint, method: method.uppercased(), ms: ms, status: status)
     }
+  }
+
+  private func addCall(endpoint: String, method: String, ms: Double, status: Int?) {
+    guard let duration = summaryValue(ms, .network) else { return }
+    var key = CallKey(endpoint: endpoint, method: method)
+    if calls.count >= 50 && calls[key] == nil {
+      key = CallKey(endpoint: "other", method: "OTHER")
+    }
+    let index = Histogram.bucket(Histogram.call, duration)
+    calls[key, default: (Array(repeating: 0, count: 16), 0)].buckets[index] += 1
+    if status.map({ (500..<600).contains($0) }) ?? true { calls[key]?.failed += 1 }
   }
 
   private func summaryValue(_ ms: Double, _ kind: PerformanceKind) -> Double? {

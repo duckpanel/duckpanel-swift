@@ -53,6 +53,12 @@ func options(_ input: Object) -> DuckpanelOptions {
       frames: flags["frames"] as? Bool ?? true,
       network: flags["network"] as? Bool ?? true)
   }
+  if input["network_name"] as? String == "test" {
+    o.networkName = { url, _, name in
+      if url.contains("/drop/") { return nil }
+      return url.contains("/rename/") ? "renamed" : name
+    }
+  }
   if let n = input["hang_threshold_ms"] as? Int { o.hangThresholdMs = n }
   if let rate = input["performance_sample_rate"] {
     if let number = rate as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
@@ -104,6 +110,14 @@ while let line = readLine() {
       ms: args["duration_ms"] as? Double ?? .nan, kind: args["kind"] as? String ?? "")
   case "perf_screen": client.recordScreenLoad(args["duration_ms"] as? Double ?? .nan)
   case "perf_hang": client.recordHang(args["duration_ms"] as? Double ?? .nan)
+  case "endpoint_name":
+    if let name = Duckpanel.endpointName(args["url"] as? String ?? "") { value = name }
+  case "perf_calls":
+    for call in args["calls"] as? [Object] ?? [] {
+      client.recordRequest(
+        url: call["url"] as? String ?? "", method: call["method"] as? String ?? "",
+        ms: call["duration_ms"] as? Double ?? .nan, status: call["status"] as? Int)
+    }
   case "perf_frames":
     for ms in args["durations_ms"] as? [Double] ?? [] { client.recordFrame(ms) }
   case "screen": client.screen(args["name"] as? String ?? "")
