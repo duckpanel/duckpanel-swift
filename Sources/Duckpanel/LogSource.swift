@@ -10,11 +10,30 @@ func readLog(store: () throws -> OSLogStore = { try OSLogStore(scope: .currentPr
   guard let entries = try? store.getEntries(at: start, matching: predicate) else {
     return []
   }
+  return readLog(
+    entries: entries.lazy.map { entry -> LogEntry? in
+      guard let log = entry as? OSLogEntryLog else { return nil }
+      return LogEntry(
+        date: log.date, level: log.level, subsystem: log.subsystem,
+        category: log.category, composedMessage: log.composedMessage)
+    })
+}
+
+package struct LogEntry: Equatable {
+  let date: Date
+  let level: OSLogEntryLog.Level
+  let subsystem: String
+  let category: String
+  let composedMessage: String
+}
+
+package func readLog(entries: some Sequence<LogEntry?>) -> [String] {
   let deadline = DispatchTime.now() + 1
-  var newest = [OSLogEntryLog]()
+  var newest = [LogEntry]()
   for entry in entries {
     guard DispatchTime.now() < deadline else { break }
-    guard let log = entry as? OSLogEntryLog else { continue }
+    guard let log = entry else { continue }
+    guard !newest.contains(log) else { continue }
     if newest.count == 500 {
       guard log.date >= newest[0].date else { continue }
       newest.removeFirst()

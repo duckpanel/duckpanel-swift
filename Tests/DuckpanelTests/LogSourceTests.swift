@@ -56,3 +56,14 @@ import Testing
   let lines = readLog { throw CocoaError(.fileReadUnknown) }
   #expect(lines.isEmpty)
 }
+
+@Test func duplicateLogEntries() {
+  func entry(_ offset: TimeInterval) -> LogEntry {
+    LogEntry(
+      date: Date(timeIntervalSinceReferenceDate: offset), level: .error,
+      subsystem: "test", category: "capture", composedMessage: "same")
+  }
+  let first = entry(0)
+  #expect(readLog(entries: [first, first]).count == 1)
+  #expect(readLog(entries: [first, entry(0.000001)]).count == 2)
+}
