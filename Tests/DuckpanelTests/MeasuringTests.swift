@@ -102,7 +102,12 @@ private final class TestTime: @unchecked Sendable {
   #expect(ticks.starts == (mode == "close" ? 1 : 0))
   #expect(ticks.fire == nil)
   #expect(measuring.source == nil)
-  #expect(measuring.observers.isEmpty)
+  if mode == "rate" {
+    #expect(client.measures(.appStart))
+    #expect(!client.measures(.screenLoad))
+  } else {
+    #expect(measuring.observers.isEmpty)
+  }
   if mode == "consent" {
     client.optIn()
     await settle(client)
