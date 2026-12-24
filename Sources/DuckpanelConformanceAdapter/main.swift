@@ -1,6 +1,10 @@
 import Duckpanel
 import Foundation
 
+#if os(macOS)
+  import AppKit
+#endif
+
 let hello: [String: Any] = [
   "sdk": SDK.name,
   "version": SDK.version,
@@ -150,7 +154,12 @@ while let line = readLine() {
     } else {
       client.captureError(message, context: args["context"] as? Object)
     }
-  case "flush", "background", "close": await client.flush()
+  case "background":
+    #if os(macOS)
+      NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+    #endif
+    await client.flush()
+  case "flush", "close": await client.flush()
   case "ttl_days":
     if let time = args["time_ms"] as? Int64, let ttl = TTL(parts: args["ttl"]) {
       value = ttl.days(at: time)
