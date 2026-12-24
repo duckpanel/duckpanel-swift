@@ -145,6 +145,7 @@ void DPSignalsStop(void) {
 }
 
 void DPSignalsStart(void) {
+    atomic_store(&chained, false);
     DPImagesStart();
 #if !TARGET_OS_TV
     static char alternate[64 * 1024] __attribute__((aligned(16)));

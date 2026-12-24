@@ -42,6 +42,32 @@
     #expect(report["$mechanism"] as? String == "exception")
   }
 
+  @Test func signalAfterReinstall() async {
+    await #expect(processExitsWith: .success) {
+      let server = try Server()
+      defer { server.stop() }
+      var options = server.options
+      options.captureErrors = true
+      signal(SIGABRT, mark)
+      for expected in 1...2 {
+        let client = Duckpanel.initialize(projectKey: "a+b", options: options)
+        await client.saved()
+        if expected == 1 {
+          marker = open(
+            server.directory.appendingPathComponent("marker").path, O_CREAT | O_WRONLY, 0o600)
+        }
+        // Unlike abort(), raise returns when the earlier handler returns.
+        guard marker >= 0 else { _exit(10) }
+        guard await MainActor.run(body: { raise(SIGABRT) }) == 0 else { _exit(11) }
+        guard lseek(marker, 0, SEEK_CUR) == expected else {
+          _exit(Int32(expected))
+        }
+        client.close()
+      }
+      close(marker)
+    }
+  }
+
   private enum Scenario: String, CaseIterable {
     case segv, abortOnly, exception, previous, later, laterClosed, chain, reopened, reopenedSegv,
       disabled, out,
@@ -140,7 +166,12 @@
     ].contains(
       scenario)
     {
-      #expect(try Data(contentsOf: server.directory.appendingPathComponent("marker")).count > 0)
+      let marker = try Data(contentsOf: server.directory.appendingPathComponent("marker"))
+      if scenario == .reopened || scenario == .reopenedSegv {
+        #expect(marker.count == 1)
+      } else {
+        #expect(marker.count > 0)
+      }
     }
     if scenario == .two {
       #expect(FatalWriter.recover(Outbox.file(directory: server.directory, key: "old")) == nil)
