@@ -7,7 +7,9 @@ let package = Package(
   products: [.library(name: "Duckpanel", targets: ["Duckpanel"])],
   targets: [
     .target(name: "ExceptionHook"),
-    .target(name: "Duckpanel", dependencies: ["ExceptionHook"]),
+    .target(
+      name: "Duckpanel", dependencies: ["ExceptionHook"],
+      resources: [.copy("PrivacyInfo.xcprivacy")]),
     .executableTarget(name: "DuckpanelConformanceAdapter", dependencies: ["Duckpanel"]),
     .testTarget(name: "DuckpanelTests", dependencies: ["Duckpanel"]),
   ],
