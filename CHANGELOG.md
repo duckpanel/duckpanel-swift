@@ -32,3 +32,5 @@ duckpanel contract 1.2.
 - Set the minimum hang duration with `hangThresholdMs`.
 - Attach `networkDelegate` to individual URLSession tasks for `$network_stats`.
   Use `networkName` to rename endpoints or omit requests.
+- Opt in to screenshots and unified logs on error reports. watchOS supports logs only.
+- Exclude screens, mask sensitive views and filter attachments before upload.

@@ -2,7 +2,7 @@ import Duckpanel
 import Foundation
 
 #if os(macOS)
-  import AppKit
+  import class AppKit.NSApplication
 #endif
 
 let hello: [String: Any] = [
@@ -12,6 +12,7 @@ let hello: [String: Any] = [
   "capabilities": [
     "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "dev_environment",
     "device_info", "lifecycle", "screen_load", "app_start", "frames", "hangs", "network",
+    "screenshot", "masking", "logs",
   ],
   "skips": [
     "C-PLAT-5": "The adapter has no host app bundle version.",
@@ -39,11 +40,69 @@ final class ManualClock: @unchecked Sendable {
   func advance(_ ms: Double) { lock.withLock { now += ms } }
 }
 
+final class AttachmentSource: ScreenshotSource, @unchecked Sendable {
+  private let lock = NSLock()
+  private var picture: Picture?
+  private var unavailable = false
+  private var lines: [String] = []
+  private var noCapture = false
+
+  func update(_ args: Object) {
+    lock.withLock {
+      lines = args["log"] as? [String] ?? []
+      unavailable = args["masking"] as? String == "unavailable"
+      picture = nil
+      guard let shot = args["screenshot"] as? Object, let format = shot["format"] as? String,
+        let bytes = shot["bytes"] as? Int
+      else { return }
+      let smaller = shot["reencoded_bytes"] as? Int ?? bytes
+      picture = Picture(contentType: "image/\(format)") { attempt in
+        let size = attempt == 0 ? bytes : smaller
+        return size >= 0 ? Data(count: size) : nil
+      }
+    }
+  }
+
+  func mark(_ on: Bool) { lock.withLock { noCapture = on } }
+  func blocked(deadline: DispatchTime) -> Bool { lock.withLock { noCapture } }
+  func capture(mask: Bool, deadline: DispatchTime) -> Picture? {
+    lock.withLock { mask && unavailable ? nil : picture }
+  }
+  func log() -> [String] { lock.withLock { lines } }
+}
+
+func boolean(_ value: Any?) -> Bool? {
+  guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+  return n.boolValue
+}
+
+let source = AttachmentSource()
 let clock = ManualClock()
 
 func options(_ input: Object) -> DuckpanelOptions {
   let env = ProcessInfo.processInfo.environment
   var o = DuckpanelOptions()
+  o.screenshotSource = source
+  o.logSource = source.log
+  o.attachScreenshot = boolean(input["attach_screenshot"]) == true
+  o.attachLogs = boolean(input["attach_logs"]) == true
+  o.mask = boolean(input["mask"]) != false
+  if input["attach_on"] as? String == "all" { o.attachOn = .all }
+  o.noScreenshotOn = input["no_screenshot_on"] as? [String] ?? []
+  if input["before_attachment"] as? String == "test" {
+    o.beforeAttachment = { info in
+      guard info.kind == .log else { return false }
+      let fields: Object = [
+        "kind": info.kind.rawValue, "screen_name": info.screenName as Any,
+        "error_type": info.errorType, "handled": info.handled, "fatal": info.fatal,
+        "count": info.lines.count,
+      ]
+      info.lines = [
+        String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
+      ]
+      return true
+    }
+  }
   o.rawEndpoint = input["endpoint"]
   o.storageDirectory = URL(
     fileURLWithPath: env["DUCKPANEL_CONFORMANCE_STATE_DIR"]!, isDirectory: true)
@@ -144,6 +203,8 @@ while let line = readLine() {
   case "opt_out": client.optOut()
   case "opt_in": client.optIn()
   case "has_opted_out": value = await client.hasOptedOut
+  case "attachment_source": source.update(args)
+  case "mark_no_capture": source.mark(args["on"] as? Bool == true)
   case "capture_error":
     let message = args["message"] as? String ?? ""
     if args["unhandled"] as? Bool == true {

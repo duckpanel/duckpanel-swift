@@ -214,6 +214,55 @@ capture. Manual capture remains available. Duckpanel installs no POSIX signal
 handlers and does not yet capture Swift runtime traps such as `fatalError`
 or failed force-unwraps.
 
+## Screenshots and logs
+
+Both switches are off by default. Enable either before initialization.
+
+```swift
+var options = DuckpanelOptions()
+options.attachScreenshot = true
+options.attachLogs = true
+options.noScreenshotOn = ["Checkout*", "Account"]
+options.beforeAttachment = { info in
+  if info.kind == .log { info.lines.removeAll { $0.contains("token=") } }
+  return true
+}
+```
+
+By default, Duckpanel captures attachments only for uncaught Objective-C
+exceptions, at the crash, and sends them on the next launch. Set
+`options.attachOn = .all` to include handled errors. Hangs and native
+signal crashes never get attachments. watchOS supports logs only.
+
+Screenshots are JPEGs up to 1,280 pixels on the longest side and 300 KiB.
+`noScreenshotOn` matches the whole screen name, case-sensitively. Only
+`*` is special. It matches zero or more characters. A nonempty list also
+blocks screenshots when the screen name is unknown.
+
+Masking blacks out text, images, input fields (including secure fields),
+web views and content Duckpanel cannot classify. If masking fails,
+Duckpanel skips the screenshot. On UIKit or AppKit, mark views like this.
+
+```swift
+paymentView.duckpanelCapture = .noCapture  // Skip the screenshot while visible
+profileView.duckpanelCapture = .masked    // Cover this area
+logoView.duckpanelCapture = .unmasked     // Reveal content entirely inside it
+```
+
+SwiftUI equivalents are `.duckpanelNoCapture()`, `.duckpanelMasked()`
+and `.duckpanelUnmasked()`. **Use unmasked areas only for public content.
+Setting `options.mask = false` disables all masking and can expose sensitive data.**
+
+**Your own log text leaves the device.** Duckpanel reads up to the newest
+500 unified log lines from this process in the last 10 minutes. This includes
+`Logger`, `os_log` and `NSLog`, excluding Apple subsystems and `print` output.
+Reading the log can take a second or more, so `attachLogs` slows capture.
+
+Use `beforeAttachment` to edit log lines as above. Return `false` or throw
+to drop an attachment. Duckpanel holds attachments in memory, saving crash
+files on disk until the next launch. It uploads only what the server asks
+for. Both `optOut()` and `reset()` delete pending attachments.
+
 ## Offline storage
 
 Duckpanel appends each queued event to `<name>.journal` beside the state
