@@ -190,6 +190,8 @@ private typealias Props = [String: Any]
     ("/docs/v1/intro#top", "/docs/v1/intro"), ("/settings/profile", "/settings/profile"),
     ("/u/3f2a9c1e-8b7d-4c6a-9e5f-1a2b3c4d5e6f/edit", "/u/*/edit"),
     ("/blog/2024/12/my-post", "/blog/*/*/my-post"), ("/level_1", "/level_1"), ("/", "/"),
+    // An empty route, once the query and fragment are dropped, is /.
+    ("", "/"), ("?a=1", "/"), ("#x", "/"),
     ("/abc123abcdef/long_token-12345/abcdefghijklmnop", "/*/*/abcdefghijklmnop"),
     // IDs are ASCII digits only, as in the other SDKs.
     ("/orders/\u{661}\u{662}\u{663}", "/orders/\u{661}\u{662}\u{663}"),
@@ -242,15 +244,15 @@ private typealias Props = [String: Any]
   defer { s.stop() }
   let c = Duckpanel.initialize(projectKey: "a+b", options: s.options)
   let limit = String(repeating: "e\u{301}", count: 100)
+  c.screen(path: "?empty")
   c.screen(limit + "a")
   c.screen("")
   c.screen(path: limit + "b")
-  c.screen(path: "?empty")
   c.captureError("limits")
   await c.flush()
   let props = try #require(s.events().last?["props"] as? Props)
   #expect(props["$screen_name"] as? String == limit)
   let trail = try #require(props["$trail"] as? [Props])
-  #expect(trail.compactMap { $0["message"] as? String } == [limit, limit])
-  #expect(s.messages.count == 4)
+  #expect(trail.compactMap { $0["message"] as? String } == ["/", limit, limit])
+  #expect(s.messages.count == 3)
 }

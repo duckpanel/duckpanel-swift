@@ -74,11 +74,13 @@ public struct DuckpanelOptions {
 
 public enum Duckpanel {
   /// For apps that route by URL or deep link. Drops the query and fragment and replaces IDs with *.
+  /// A route that is then empty is named /.
   public static func routeName(_ path: String) -> String {
     let id =
       #"^(?:[0-9]+|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|(?=.*\d)[0-9A-Fa-f]{12,}|(?=.*\d)[A-Za-z0-9_-]{16,})\z"#
-    return path.unicodeScalars.prefix { $0 != "?" && $0 != "#" }
-      .split(separator: "/", omittingEmptySubsequences: false)
+    let route = path.unicodeScalars.prefix { $0 != "?" && $0 != "#" }
+    if route.isEmpty { return "/" }
+    return route.split(separator: "/", omittingEmptySubsequences: false)
       .map {
         let segment = String($0)
         return segment.range(of: id, options: .regularExpression) == nil ? segment : "*"
