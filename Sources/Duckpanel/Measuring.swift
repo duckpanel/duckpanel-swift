@@ -126,9 +126,21 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
       return Bundle.main.bundleURL.pathExtension == "app"
         && UIApplication.shared.applicationState == .inactive
     #else
-      return NSApp?.isActive == false
+      guard let app = NSApp else { return false }
+      return macColdCandidate(
+        appExists: true, hidden: app.isHidden, windowShown: app.windows.contains { $0.isVisible })
     #endif
   }
+
+  #if os(macOS)
+    // Launch Services activates a launched app before its first frame, so whether the app is
+    // active cannot tell a launch apart. A visible window means a frame was already drawn.
+    nonisolated static func macColdCandidate(appExists: Bool, hidden: Bool, windowShown: Bool)
+      -> Bool
+    {
+      appExists && !hidden && !windowShown
+    }
+  #endif
 
   private static var recordedCold = false
   private let watchdogPost: HangWatchdog.Post?

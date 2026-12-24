@@ -477,3 +477,14 @@ func appStarts(mode: String) async throws {
   center.post(name: active, object: nil)
   #expect(ticks.starts == 0)
 }
+
+#if os(macOS)
+  // Launch Services makes a launched app active before it draws, so activity alone cannot
+  // tell a launch from a late initialization. A visible window means a frame was drawn already.
+  @Test func macLaunchCandidate() {
+    #expect(Measuring.macColdCandidate(appExists: true, hidden: false, windowShown: false))
+    #expect(!Measuring.macColdCandidate(appExists: true, hidden: false, windowShown: true))
+    #expect(!Measuring.macColdCandidate(appExists: true, hidden: true, windowShown: false))
+    #expect(!Measuring.macColdCandidate(appExists: false, hidden: false, windowShown: false))
+  }
+#endif
