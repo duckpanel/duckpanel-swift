@@ -61,7 +61,7 @@ public struct DuckpanelOptions {
   public var mask = true
   public var beforeAttachment: (@Sendable (inout AttachmentInfo) throws -> Bool)?
   package var screenshotSource: (any ScreenshotSource)?
-  package var logSource: (@Sendable () -> [String])?
+  package var logSource: (@Sendable () -> [String])? = { readLog() }
   public var optOutByDefault = false
   var launch: Measuring.Launch?
   var watchdogPost: HangWatchdog.Post?
