@@ -1,9 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Mark the first event of each session with `$session_start` and warn when dropping reserved properties.
-
 ## 0.1.0 (2026-12-21)
 
 Initial Swift SDK for iOS, macOS, tvOS, watchOS and visionOS, meeting
@@ -49,3 +45,4 @@ duckpanel contract 1.2.
   session, and leave out any of these the run did not save.
 - Those reports also carry the time the crash, hang or exit happened in that run
   and that run's environment.
+- Mark the first event of each session with `$session_start` and warn when dropping reserved properties.

@@ -17,9 +17,6 @@ import Testing
       contentsOf: root.appendingPathComponent("README.md"), encoding: .utf8)
     let version = SDK.version
     #expect(readme.contains(".upToNextMinor(from: \"\(version)\")"))
-    let latest = changelog.components(separatedBy: "\n## ").dropFirst().first {
-      !$0.hasPrefix("Unreleased\n")
-    }
-    #expect(latest?.hasPrefix("\(version) (") == true)
+    #expect(changelog.hasPrefix("# Changelog\n\n## \(version) ("))
   }
 #endif
