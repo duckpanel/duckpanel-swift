@@ -189,7 +189,10 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var errors = ErrorReports()
   private var sessionID = UUID().uuidString {
     didSet {
-      if sessionID != oldValue { fatalWriter?.updateSession(sessionID) }
+      if sessionID != oldValue {
+        fatalWriter?.updateSession(sessionID)
+        run?.session = sessionID
+      }
     }
   }
   private var lastEvent: Int64?
@@ -250,6 +253,10 @@ public final class DuckpanelClient: @unchecked Sendable {
   }
   private func beginRun(_ initial: ExitRecords.Run) {
     #if !os(watchOS)
+      var initial = initial
+      initial.release = settings?.metadata["$release"]
+      initial.appVersion = automatic["$app_version"]
+      initial.session = sessionID
       run = initial
       #if canImport(UIKit)
         onMain { [weak self] in
@@ -687,11 +694,11 @@ public final class DuckpanelClient: @unchecked Sendable {
           config.runFile, current: initial, platform: automatic["$platform"] ?? "",
           hang: config.hangFile, source: config.exitRecordSource, metadata: config.metadata)
       {
-        _ = submit(report, settings: config)
+        _ = submit(report, settings: config, recovered: true)
       } else if config.hangErrorMs > 0, let data = try? Data(contentsOf: config.hangFile),
         let hang = try? JSONSerialization.jsonObject(with: data) as? Report
       {
-        _ = submit(hang, settings: config)
+        _ = submit(hang, settings: config, recovered: true)
       }
       CrashCapture.clear(file)
       beginRun(initial)
@@ -984,9 +991,10 @@ public final class DuckpanelClient: @unchecked Sendable {
     work?()
   }
 
-  private func submit(_ input: Report, settings: Settings, handledCapture: Bool = false) -> (
-    () -> Void
-  )? {
+  /// A recovered report describes an earlier run: it keeps only the identity that run saved.
+  private func submit(
+    _ input: Report, settings: Settings, handledCapture: Bool = false, recovered: Bool = false
+  ) -> (() -> Void)? {
     var report = input
     report["$repeats"] = 0
     ErrorReports.normalize(&report)
@@ -1009,7 +1017,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     guard !closed, let sources = settings.attachments, sources.eligible(snapshot),
       Attachments.hasRoom(count: held.count, bytes: heldBytes)
     else {
-      record("$error", snapshot, time: time, errorCapture: true)
+      record("$error", snapshot, time: time, errorCapture: true, recovered: recovered)
       return nil
     }
     if !handledCapture {
@@ -1017,7 +1025,9 @@ public final class DuckpanelClient: @unchecked Sendable {
         settings.file, sources: sources, screen: input["$screen_name"] as? String, now: time)
       let accepted = Attachments.accepted(items, count: held.count, bytes: heldBytes)
       if !accepted.isEmpty { snapshot["$attachments"] = accepted.map(\.descriptor) }
-      record("$error", snapshot, time: time, errorCapture: true, attachments: accepted)
+      record(
+        "$error", snapshot, time: time, errorCapture: true, recovered: recovered,
+        attachments: accepted)
       return nil
     }
     let generation = attachmentGeneration
@@ -1038,7 +1048,7 @@ public final class DuckpanelClient: @unchecked Sendable {
   private func record(
     _ name: String, _ properties: [String: Any], time: Int64? = nil, parts: TTL? = nil,
     supplied: Bool = false, errorCapture: Bool = false, performance: Bool = false,
-    attachments: [Attachment] = []
+    recovered: Bool = false, attachments: [Attachment] = []
   ) {
     guard let settings, !optedOut else { return }
     let time = time ?? settings.clock()
@@ -1056,7 +1066,11 @@ public final class DuckpanelClient: @unchecked Sendable {
     if !performance {
       for (key, value) in automatic { props[key] = value }
     }
-    if !summary { props["$session_id"] = session }
+    if recovered {
+      props["$app_version"] = nil
+    } else if !summary {
+      props["$session_id"] = session
+    }
     props.merge(properties) { _, new in new }
     if errorCapture {
       guard let fitted = ErrorReports.budget(props, registered: box.properties) else {

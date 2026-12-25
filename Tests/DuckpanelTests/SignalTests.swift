@@ -131,6 +131,8 @@
       var o = DuckpanelOptions(endpoint: env["DP_SIGNAL_URL"]!)
       o.storageDirectory = dir
       o.captureErrors = mode != .disabled
+      o.release = "crashed"
+      o.appVersion = "0.9"
       if [.previous, .disabled, .out, .closed].contains(mode) { signal(SIGABRT, mark) }
       if mode == .raised { signal(SIGSEGV, SIG_DFL) }
       if mode == .sentTrap { signal(SIGTRAP, SIG_DFL) }
@@ -233,7 +235,11 @@
     if scenario == .two {
       #expect(FatalWriter.recover(Outbox.file(directory: server.directory, key: "old")) == nil)
     }
-    let next = Duckpanel.initialize(projectKey: "a+b", options: options)
+    var later = options
+    later.release = "next"
+    later.appVersion = "2.0"
+    let next = Duckpanel.initialize(projectKey: "a+b", options: later)
+    next.track("next-run")
     await next.flush()
     next.close()
     let errors = try server.events().filter { $0["event"] as? String == "$error" }
@@ -273,6 +279,8 @@
     #expect(props["$error_message"] as? String == "Invalid memory access")
     #expect(props["$screen_name"] as? String == "Play")
     #expect((props["$trail"] as? [Report])?.last?["message"] as? String == "Play")
+    #expect(props["$release"] as? String == "crashed")
+    #expect(props["$app_version"] as? String == "0.9")
     #if arch(arm64)
       try #require(frames.count >= 3)
       #expect(frames[1]["addr"] as? String != frames[2]["addr"] as? String)

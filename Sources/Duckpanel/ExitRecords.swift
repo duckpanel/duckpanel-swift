@@ -15,6 +15,9 @@ package enum ExitRecords {
     var foreground = false
     var ended = false
     var screen: String?
+    var release: String?
+    var appVersion: String?
+    var session: String?
 
     static func start(_ bundle: Bundle) -> Run {
       Run(
@@ -87,6 +90,9 @@ package enum ExitRecords {
     report["$frames"] = [Report]()
     report["$trail"] = [Report]()
     report["$screen_name"] = previous?.screen
+    report["$release"] = previous?.release
+    report["$app_version"] = previous?.appVersion
+    report["$session_id"] = previous?.session
     return report
   }
 }

@@ -111,6 +111,7 @@ import Testing
       disabled.close()
       options.captureErrors = true
       options.release = "original"
+      options.appVersion = "1.0"
       let client = Duckpanel.initialize(projectKey: "a+b", options: options)
       client.reset()
       client.screen("Cart")
@@ -128,6 +129,7 @@ import Testing
       NSGetUncaughtExceptionHandler()!(exception)
       precondition(calls == 3)
       options.release = "new"
+      options.appVersion = "2.0"
       options.beforeSend = { report in
         var edited = report
         edited["$error_message"] = "edited"
@@ -147,6 +149,7 @@ import Testing
       precondition(props["$fatal"] as? Bool == true && props["$handled"] as? Bool == false)
       precondition(
         props["$error_message"] as? String == "edited" && props["$release"] as? String == "original"
+          && props["$app_version"] as? String == "1.0"
       )
       precondition((props["$trail"] as? [Report])?.last?["message"] as? String == "$identify")
       precondition(props["$screen_name"] as? String == "Checkout")

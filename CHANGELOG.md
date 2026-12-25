@@ -40,3 +40,6 @@ duckpanel contract 1.2.
 - Report long hangs as errors with `hangErrorMs` and recover interrupted
   hangs as fatal errors on the next launch.
 - Infer probable out-of-memory kills on iOS, tvOS and visionOS devices.
+- Reports sent at the next launch about the previous run (a saved crash, a saved
+  hang or the system's exit record) now carry that run's release, app version and
+  session, and leave out any of these the run did not save.
