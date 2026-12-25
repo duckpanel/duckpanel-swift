@@ -133,19 +133,27 @@
     #expect(try read().session == after?["$session_id"] as? String)
   }
 
-  @Test(arguments: ["exception", "signal"])
-  func fatalRecordCarriesThePreviousRun(_ kind: String) async throws {
+  // A stamped file carries the crash's own time; an older file falls back to the run file's.
+  @Test(arguments: ["exception", "signal"], [5000, nil, 3000] as [Int64?])
+  func fatalRecordCarriesThePreviousRun(_ kind: String, time: Int64?) async throws {
     let server = try Server()
     defer { server.stop() }
     // The old run had no app version; its header keeps its own release and session.
     let crumb = #"{"kind":"screen","message":"Cart","time":1}"#
+    let stamp = time == 5000 ? Data([0xff]) + Data("T5000\0".utf8) : Data()
     let body =
       kind == "signal"
       ? Data([0xff]) + Data("SIG\0SIGSEGV\0Segmentation fault\0\(crumb)\n".utf8)
       : Data("Failure\0message\0\(crumb)\n".utf8)
-    try (Data(#"{"$release":"old","$session_id":"previous-session"}"#.utf8) + Data([10]) + body)
-      .write(to: FatalWriter.path(paths(server).file))
-    let props = try await recovered(server)
+    let header = Data(#"{"$release":"old","$session_id":"previous-session"}"#.utf8) + Data([10])
+    try (header + stamp + body).write(to: FatalWriter.path(paths(server).file))
+    if time != nil {
+      var run = oldRun
+      run.time = 3000
+      try JSONEncoder().encode(run).write(to: paths(server).run)
+    }
+    let props = try await recovered(server, expectedTime: time ?? 9_000_000)
+    #expect(props["$error_type"] as? String == (kind == "signal" ? "SIGSEGV" : "Failure"))
     #expect(props["$mechanism"] as? String == kind)
     #expect(props["$release"] as? String == "old")
     #expect(props["$app_version"] == nil)

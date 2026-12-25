@@ -8,6 +8,10 @@ int DPCancelled(void);
 void DPRemove(DPWriter *writer);
 void DPAppend(DPWriter *writer, const void *bytes, size_t length);
 void DPClear(DPWriter *writer);
+#ifndef __swift__
+// Writes 0xff 'T' <decimal realtime milliseconds> NUL, at most 23 bytes. Signal safe.
+char *DPTimeStamp(char *out);
+#endif
 
 #include <stdint.h>
 #include <stdbool.h>

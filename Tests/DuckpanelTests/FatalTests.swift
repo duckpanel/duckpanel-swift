@@ -102,6 +102,8 @@ import Testing
       defer { server.stop() }
       var options = server.options
       options.captureErrors = false
+      // Fixed far from now, so only the crash's own wall-clock stamp lands in the window.
+      options.clock = { 1000 }
       let exception = Crash(name: .rangeException, reason: "bad index")
       let disabled = Duckpanel.initialize(projectKey: "a+b", options: options)
       await disabled.saved()
@@ -118,6 +120,7 @@ import Testing
       client.screen("Checkout")
       client.identify("user")
       await client.saved()
+      let before = Int64(Date().timeIntervalSince1970 * 1000)
       NSGetUncaughtExceptionHandler()!(exception)
       precondition(calls == 2)
       let file = server.directory.appendingPathComponent(
@@ -140,8 +143,11 @@ import Testing
         await next.flush()
         next.close()
       }
+      let after = Int64(Date().timeIntervalSince1970 * 1000)
       let events = try server.events().filter { $0["event"] as? String == "$error" }
       precondition(events.count == 1)
+      let time = events[0]["time"] as! Int64
+      precondition(before <= time && time <= after)
       let props = events[0]["props"] as! Report
       let identity = try server.events().first { $0["event"] as? String == "$identify" }
       let session = (identity?["props"] as? Report)?["$session_id"] as? String

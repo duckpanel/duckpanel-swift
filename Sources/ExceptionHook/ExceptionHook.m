@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <time.h>
 
 // Only normal client queues wait. The exception callback makes one nonblocking
 // attempt to claim the pre-opened descriptor and its pre-encoded breadcrumb ring.
@@ -19,7 +20,7 @@ static DPWriter *current;
 static _Atomic(NSUncaughtExceptionHandler *) chained;
 static pthread_mutex_t clients = PTHREAD_MUTEX_INITIALIZER;
 static atomic_flag busy = ATOMIC_FLAG_INIT;
-static char buffer[1024 + 8192 + 100 * 2048 + 102 + 100 * 2049];
+static char buffer[23 + 1024 + 8192 + 100 * 2048 + 102 + 100 * 2049];
 
 static void enter(void) {
     while (atomic_flag_test_and_set(&busy)) sched_yield();
@@ -35,6 +36,21 @@ static char *field(char *out, NSString *value, CFIndex limit) {
     for (CFIndex i = 0; i < used; ++i) if (!out[i]) out[i] = '?';
     out[used] = 0;
     return out + used + 1;
+}
+
+// 0xff cannot occur in a UTF-8 exception name.
+char *DPTimeStamp(char *out) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_REALTIME, &now)) return out;
+    uint64_t ms = (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+    char digits[20];
+    unsigned count = 0;
+    do digits[count++] = '0' + ms % 10; while ((ms /= 10));
+    *out++ = (char)0xff;
+    *out++ = 'T';
+    while (count) *out++ = digits[--count];
+    *out++ = 0;
+    return out;
 }
 
 static atomic_flag handling = ATOMIC_FLAG_INIT;
@@ -62,7 +78,8 @@ static void capture(NSException *exception) {
     if (!atomic_flag_test_and_set(&busy)) {
         DPWriter *w = current;
         if (w) {
-            char *p = field(buffer, exception.name, 1024);
+            char *start = DPTimeStamp(buffer);
+            char *p = field(start, exception.name, 1024);
             p = field(p, exception.reason, 8192);
             for (NSUInteger i = 0; i < MIN(symbols.count, 100); ++i)
                 p = field(p, symbols[i], 2048);
@@ -78,7 +95,7 @@ static void capture(NSException *exception) {
             if (synced) atomic_store(&DPWritten, true);
 #endif
             if (synced && w->after) {
-                strlcpy(name, buffer, sizeof(name));
+                strlcpy(name, start, sizeof(name));
                 after = w->after;
                 context = (void *)CFRetain(w->context);
             }

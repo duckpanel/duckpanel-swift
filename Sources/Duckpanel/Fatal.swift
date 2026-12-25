@@ -56,7 +56,12 @@ final class FatalWriter {
     guard let data = try? Data(contentsOf: path(file)), let end = data.firstIndex(of: 10),
       var report = try? JSONSerialization.jsonObject(with: data.prefix(upTo: end)) as? Report
     else { return nil }
-    let fields = data.dropFirst(end + 1).split(separator: 0, omittingEmptySubsequences: false)
+    var fields = data.dropFirst(end + 1).split(separator: 0, omittingEmptySubsequences: false)
+    // Files from older versions start with the name, never with 0xff.
+    if let stamp = fields.first, stamp.starts(with: [0xff, UInt8(ascii: "T")]) {
+      report["time"] = Int64(String(decoding: stamp.dropFirst(2), as: UTF8.self))
+      fields.removeFirst()
+    }
     guard fields.count >= 3, let crumbs = fields.last else { return nil }
     let signal = fields[0] == Data([0xff]) + Data("SIG".utf8)
     let offset = signal ? 1 : 0

@@ -114,6 +114,7 @@
     setenv("DP_SIGNAL_URL", options.endpoint!.absoluteString, 1)
     setenv("DP_SIGNAL_CASE", scenario.rawValue, 1)
     defer { for key in ["DP_SIGNAL_DIR", "DP_SIGNAL_URL", "DP_SIGNAL_CASE"] { unsetenv(key) } }
+    let before = Int64(Date().timeIntervalSince1970 * 1000)
     let sig =
       [.segv, .raised, .resetDefault, .reopenedSegv].contains(scenario)
       ? SIGSEGV : ["trap", "sentTrap"].contains(scenario.rawValue) ? SIGTRAP : SIGABRT
@@ -133,6 +134,8 @@
       o.captureErrors = mode != .disabled
       o.release = "crashed"
       o.appVersion = "0.9"
+      // Fixed far from now, so only the crash's own wall-clock stamp lands in the window.
+      if mode == .segv { o.clock = { 1000 } }
       if [.previous, .disabled, .out, .closed].contains(mode) { signal(SIGABRT, mark) }
       if mode == .raised { signal(SIGSEGV, SIG_DFL) }
       if mode == .sentTrap { signal(SIGTRAP, SIG_DFL) }
@@ -238,10 +241,12 @@
     var later = options
     later.release = "next"
     later.appVersion = "2.0"
+    if scenario == .segv { later.clock = { 2000 } }
     let next = Duckpanel.initialize(projectKey: "a+b", options: later)
     next.track("next-run")
     await next.flush()
     next.close()
+    let after = Int64(Date().timeIntervalSince1970 * 1000)
     let errors = try server.events().filter { $0["event"] as? String == "$error" }
     if [.disabled, .out, .closed, .later, .laterClosed, .header].contains(scenario) {
       #expect(errors.isEmpty)
@@ -276,6 +281,8 @@
       }
     #endif
     guard scenario == .segv else { return }
+    let time = try #require(errors.first?["time"] as? Int64)
+    #expect(before <= time && time <= after)
     #expect(props["$error_message"] as? String == "Invalid memory access")
     #expect(props["$screen_name"] as? String == "Play")
     #expect((props["$trail"] as? [Report])?.last?["message"] as? String == "Play")

@@ -97,6 +97,8 @@ static void handle(int sig, siginfo_t *info, void *uap) {
         atomic_store(&DPReading, true);
         int fd = atomic_load(&DPSignalFD);
         if (fd >= 0 && !atomic_load(&DPWritten)) {
+            char stamp[23];
+            write(fd, stamp, DPTimeStamp(stamp) - stamp);
             write(fd, records[sig].data, records[sig].length);
             fsync(fd);
 #if DEBUG
