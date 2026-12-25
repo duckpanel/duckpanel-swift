@@ -115,6 +115,18 @@ Use names of 1 to 255 Unicode scalars and property keys that do not start with `
 Starting the same name restarts it. Up to 100 timers can run at once.
 Timings over 24 hours are discarded.
 
+## Rage clicks
+
+On iOS, three or more taps within 30 points of the first tap and no more
+than one second apart trigger a `$frustration` event after one quiet second.
+It records the `rage_click` kind, first target and position, tap count and
+current screen when known. Set `options.frustration = false` to disable it.
+Performance sampling does not affect rage clicks.
+
+macOS, tvOS, watchOS and visionOS apps have no input hook yet and send no
+rage clicks. The macOS conformance adapter feeds simulated clicks directly
+to the shared detector.
+
 ## Performance
 
 Performance events count as events and exclude super properties.

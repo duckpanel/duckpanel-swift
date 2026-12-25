@@ -37,6 +37,8 @@ public struct DuckpanelOptions {
       self.network = network
     }
   }
+  /// Collect rage clicks independently of performance sampling. Defaults to true.
+  public var frustration = true
   /// Selects which automatic performance measurements to collect.
   public var performance = Performance()
   /// Fraction of installs measuring screen loads, frames and network activity (0 to 1).
@@ -191,6 +193,7 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var sessionID = UUID().uuidString {
     didSet {
       if sessionID != oldValue {
+        frustrationCount = 0
         sessionMarked = false
         fatalWriter?.updateSession(sessionID)
         run?.session = sessionID
@@ -230,6 +233,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     let bundle: Bundle
     let exitRecordSource: ExitRecords.Source?
     var hangFile: URL { file.deletingPathExtension().appendingPathExtension("hang") }
+    let frustration: Bool
     let sampleRate: Double
     let captureErrors: Bool
     let metadata: [String: String]
@@ -363,6 +367,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       performance: o.performance, base: base, networkName: o.networkName,
       hangThresholdMs: threshold, hangErrorMs: errorMs, bundle: o.bundle,
       exitRecordSource: o.exitRecordSource,
+      frustration: o.frustration,
       sampleRate: rate.isFinite ? clamp(rate, 0...1, "performanceSampleRate") : 1,
       captureErrors: captureErrors, metadata: metadata, beforeSend: o.beforeSend,
       ttl: TTL.validate(o.ttl, now: o.clock()) { warnings.append($0) },
@@ -618,12 +623,62 @@ public final class DuckpanelClient: @unchecked Sendable {
     return duration
   }
 
+  private var clicks = Frustration()
+  private var clickTimer: DispatchSourceTimer?
+  private var frustrationCount = 0
+  private var recentTargets: [String: Double] = [:]
+
+  private func clearClicks() {
+    clicks = Frustration()
+    clickTimer?.cancel()
+    clickTimer = nil
+  }
+
+  package func recordClick(x: Double, y: Double, viewport: CGSize, target: String?) {
+    guard let target else { return }
+    queue.async { [self] in
+      guard ready, !optedOut, let settings, settings.frustration else { return }
+      clicks.click(x: x, y: y, viewport: viewport, target: target, now: settings.monotonicClock())
+      checkClicks(settings)
+    }
+  }
+
+  private func checkClicks(_ settings: Settings) {
+    let now = settings.monotonicClock()
+    for burst in clicks.due(now) {
+      recentTargets = recentTargets.filter { now - $0.value < 5000 }
+      let expired = lastEvent.map { settings.clock() - $0 > 1_800_000 } == true
+      guard frustrationCount < 10 || expired, recentTargets[burst.target] == nil else { continue }
+      var fields: Report = [
+        "$kind": "rage_click", "$target": burst.target, "$count": burst.count,
+        "$x": burst.x, "$y": burst.y,
+      ]
+      fields["$screen_name"] = currentScreen
+      performance("$frustration", fields)
+      frustrationCount += 1
+      recentTargets[burst.target] = now
+    }
+    guard let deadline = clicks.deadline else {
+      clearClicks()
+      return
+    }
+    if clickTimer == nil {
+      let timer = DispatchSource.makeTimerSource(queue: queue)
+      timer.setEventHandler { [weak self] in self?.checkDue() }
+      clickTimer = timer
+      timer.activate()
+    }
+    clickTimer?.schedule(deadline: .now() + (deadline - now) / 1000)
+  }
+
   package func checkDue() {
     if DispatchQueue.getSpecific(key: queueKey) == nil {
       queue.sync { checkDue() }
       return
     }
-    guard let summaryDeadline, let settings else { return }
+    guard let settings else { return }
+    if clicks.deadline != nil { checkClicks(settings) }
+    guard let summaryDeadline else { return }
     let remaining = summaryDeadline - settings.monotonicClock()
     if remaining > 0 {
       summaryTimer?.schedule(deadline: .now() + remaining / 1000)
@@ -677,6 +732,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     run?.ended = true
     run = nil
     closed = true
+    clearClicks()
     clearHang()
     clearAttachments()
     DispatchQueue.main.async { [weak self] in self?.measuring?.close() }
@@ -830,6 +886,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       self.optedOut = out
       self.updateMeasuring()
       if out {
+        self.clearClicks()
         self.clearAttachments()
         self.endWindow()
         self.timers.removeAll()
@@ -1003,7 +1060,7 @@ public final class DuckpanelClient: @unchecked Sendable {
 
   private static let reservedNames: Set<String> = [
     "$error", "$timing", "$app_start", "$screen_load", "$web_vitals", "$hang", "$frame_stats",
-    "$network_stats", "$group_set",
+    "$network_stats", "$group_set", "$frustration",
   ]
 
   private static let reservedProperties: Set<String> = [

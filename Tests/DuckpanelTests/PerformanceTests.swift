@@ -304,3 +304,102 @@ private final class PerformanceClock: @unchecked Sendable {
     c.close()
   }
 }
+
+private let viewport = CGSize(width: 2000, height: 1000)
+
+@Test func rageDetector() {
+  var detector = Frustration()
+  func click(_ time: Double, _ x: Double = 401) {
+    detector.click(
+      x: x, y: 300, viewport: viewport, target: String(repeating: "a", count: 130), now: time)
+  }
+  click(0)
+  click(1000, 431)
+  click(2000)
+  #expect(detector.due(2999).isEmpty)
+  let result = detector.due(3000).first
+  #expect(result?.count == 3)
+  #expect(result?.x == 201)
+  #expect(result?.y == 300)
+  #expect(result?.target.count == 120)
+  #expect(detector.due(3000).isEmpty)
+  click(4000)
+  click(4100)
+  #expect(detector.due(5100).isEmpty)
+  click(6000)
+  click(7200)
+  click(8400)
+  #expect(detector.due(9400).isEmpty)
+  click(10000)
+  click(10100, 425)
+  click(10200, 432)
+  #expect(detector.due(11200).isEmpty)
+  for _ in 0..<55 { click(12000) }
+  click(12500, -10)
+  #expect(detector.due(12999).isEmpty)
+  #expect(detector.due(13000).first?.count == 50)
+  click(13100, -10)
+  click(13200, -10)
+  #expect(detector.due(14200).first?.x == 0)
+}
+
+@Test func rageClient() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let clock = PerformanceClock()
+  var o = s.options
+  o.monotonicClock = clock.read
+  o.performanceSampleRate = 0
+  o.flushAt = 500
+  let c = Duckpanel.initialize(projectKey: "a+b", options: o)
+  defer { c.close() }
+  func burst(_ target: String?, on client: DuckpanelClient, finish: Bool = true) {
+    for _ in 0..<3 { client.recordClick(x: 400, y: 300, viewport: viewport, target: target) }
+    client.checkDue()
+    if finish {
+      clock.advance(1000)
+      client.checkDue()
+    }
+  }
+  c.track("$frustration")
+  c.register(["plan": "pro"])
+  c.group("team", id: "a")
+  c.screen("Home")
+  burst(nil, on: c)
+  burst("pending", on: c, finish: false)
+  c.optOut()
+  burst("out", on: c)
+  c.optIn()
+  c.group("team", id: "a")
+  burst("pay", on: c)
+  burst("pay", on: c)
+  await c.flush()
+  #expect(s.messages.contains { $0.contains("$frustration") })
+  let rows = try s.events()
+  #expect(rows.count == 1)
+  #expect(rows.first?["event"] as? String == "$frustration")
+  let p = try #require(rows.first?["props"] as? Report)
+  #expect(p["$kind"] as? String == "rage_click")
+  #expect(p["$target"] as? String == "pay")
+  #expect(p["$screen_name"] as? String == "Home")
+  #expect(p["$x"] as? Int == 200 && p["$y"] as? Int == 300)
+  #expect(p["$count"] as? Int == 3)
+  #expect(p["$session_id"] != nil && p["plan"] == nil && p["$groups"] == nil)
+  clock.advance(3000)
+  burst("pay", on: c)
+  await c.flush()
+  #expect(try s.events().count == 2)
+  for i in 0..<10 { burst("button-\(i)", on: c) }
+  await c.flush()
+  #expect(try s.events().count == 10)
+  c.reset()
+  burst("new", on: c)
+  await c.flush()
+  #expect(try s.events().count == 11)
+  o.frustration = false
+  let disabled = Duckpanel.initialize(projectKey: "other", options: o)
+  defer { disabled.close() }
+  burst("disabled", on: disabled)
+  await disabled.flush()
+  #expect(try s.events().count == 11)
+}

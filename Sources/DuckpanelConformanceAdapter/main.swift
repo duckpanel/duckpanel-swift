@@ -12,7 +12,7 @@ let hello: [String: Any] = [
   "capabilities": [
     "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "dev_environment",
     "device_info", "lifecycle", "screen_load", "app_start", "frames", "hangs", "network",
-    "session_start", "groups",
+    "session_start", "groups", "rage_click",
     "release_on_events",
     "screen_on_events",
     "screenshot", "masking", "logs", "hang_errors", "native_frames", "exit_reasons", "previous_run",
@@ -143,6 +143,7 @@ func options(_ input: Object) -> DuckpanelOptions {
   }
   o.logger = warning
   o.monotonicClock = clock.read
+  o.frustration = input["frustration"] as? Bool ?? true
   if let flags = input["performance"] as? Object {
     o.performance = .init(
       appStart: flags["app_start"] as? Bool ?? true,
@@ -201,6 +202,19 @@ while let line = readLine() {
     key = args["key"] as? String ?? ""
     configuration = options(input)
     client.initialize(projectKey: key, options: configuration)
+  case "page":
+    send(["id": id, "ok": false, "error": "unsupported"])
+    continue
+  case "click":
+    let target = args["target"] as? Object ?? [:]
+    let kind = target["kind"] as? String
+    let identifier = target["id"] as? String ?? target["test_id"] as? String
+    let name = kind == "canvas" ? "UIView" : "UIButton"
+    let ignored = kind == "text_field" || args["no_frustration"] as? Bool == true
+    client.recordClick(
+      x: args["x"] as? Double ?? 0, y: args["y"] as? Double ?? 0,
+      viewport: CGSize(width: 2000, height: 1000),
+      target: ignored ? nil : name + (identifier.map { "#" + $0 } ?? ""))
   case "clock":
     clock.advance(args["advance_ms"] as? Double ?? 0)
     client.checkDue()
