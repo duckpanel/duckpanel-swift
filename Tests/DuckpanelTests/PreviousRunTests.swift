@@ -97,6 +97,14 @@
     let next = try server.events().last?["props"] as? Report
     #expect(next?["$session_id"] as? String != session?["$session_id"] as? String)
     #expect(try read().session == next?["$session_id"] as? String)
+    client.optOut()
+    client.optIn()
+    client.track("three")
+    await client.flush()
+    let after = try server.events().last?["props"] as? Report
+    #expect(try read().release == "r1")
+    #expect(try read().appVersion == "3.1")
+    #expect(try read().session == after?["$session_id"] as? String)
   }
 
   @Test(arguments: ["exception", "signal"])
