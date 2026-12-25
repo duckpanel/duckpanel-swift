@@ -289,6 +289,9 @@ extension Server {
   first.register(["tier": "base"])
   first.group("company", id: "acme", properties: ["plan": "pro"])
   await first.flush()
+  let groupsFile = Outbox.file(directory: s.directory, key: "a+b")
+    .deletingPathExtension().appendingPathExtension("groups")
+  #expect(FileManager.default.fileExists(atPath: groupsFile.path))
   first.close()
   let c = Duckpanel.initialize(projectKey: "a+b", options: s.options)
   c.optOut()
@@ -300,9 +303,12 @@ extension Server {
   c.recordAppStart(ms: 10, kind: "warm")
   c.time("work")
   c.timeEnd("work")
+  await c.saved()
+  #expect(FileManager.default.fileExists(atPath: groupsFile.path))
   c.reset()
   c.track("reset")
   await c.flush()
+  #expect(!FileManager.default.fileExists(atPath: groupsFile.path))
   #expect(s.messages.isEmpty)
   let rows = try s.events()
   #expect(
@@ -311,12 +317,15 @@ extension Server {
     ])
   let props = rows.compactMap { $0["props"] as? Report }
   let set = try #require(props.first)
+  #expect(set["$groups"] as? [String: String] == ["company": "acme"])
   #expect(set["$group_type"] as? String == "company")
   #expect(set["$group_id"] as? String == "acme")
   #expect(set["$set"] as? [String: String] == ["plan": "pro"])
   #expect(set["tier"] as? String == "base")
   #expect(set["$screen_name"] as? String == "Home")
-  for p in props.prefix(3) { #expect(p["$groups"] as? [String: String] == ["company": "acme"]) }
+  for p in props.dropFirst().prefix(2) {
+    #expect(p["$groups"] as? [String: String] == ["company": "acme"])
+  }
   for p in props.dropFirst(3) { #expect(p["$groups"] == nil) }
 }
 
