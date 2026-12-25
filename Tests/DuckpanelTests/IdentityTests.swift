@@ -231,3 +231,50 @@ extension Server {
   #expect(props[2]["$set"] as? [String: String] == reserved)
   #expect(s.messages.count == 2)
 }
+
+@Test func screenOnEvents() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let c = Duckpanel.initialize(projectKey: "a+b", options: s.options)
+  c.track("a")
+  c.register(["$screen_name": "Default"])
+  c.screen("Shop")
+  c.track("b")
+  c.screen("Cart")
+  c.track("c")
+  c.identify("user")
+  c.track("d", properties: ["$screen_name": "Override"])
+  c.captureError("failure")
+  c.recordAppStart(ms: 10, kind: "warm")
+  await c.flush()
+  let rows = try s.events()
+  #expect(
+    rows.map { $0["event"] as? String } == [
+      "a", "b", "c", "$identify", "d", "$error", "$app_start",
+    ])
+  let props = rows.compactMap { $0["props"] as? Report }
+  #expect(
+    props.map { $0["$screen_name"] as? String } == [
+      nil, "Shop", "Cart", "Cart", "Override", "Cart", nil,
+    ])
+}
+
+@Test @MainActor func markedEventOverLimitLeavesMark() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  var options = s.options
+  options.appVersion = "2.1"
+  options.screenSize = { CGSize(width: 390, height: 844) }
+  let c = Duckpanel.initialize(projectKey: "a+b", options: options)
+  // Eight automatic properties including the session ID, before the start mark.
+  let caller = Dictionary(uniqueKeysWithValues: (0..<(255 - 8)).map { ("key\($0)", $0) })
+  c.track("overLimit", properties: caller)
+  c.track("next")
+  c.track("atLimit", properties: caller)
+  await c.flush()
+  let rows = try s.events()
+  #expect(rows.map { $0["event"] as? String } == ["next", "atLimit"])
+  #expect((rows.first?["props"] as? Report)?["$session_start"] as? Bool == true)
+  #expect((rows.last?["props"] as? Report)?.count == 255)
+  #expect(s.messages == ["duckpanel: more than 255 properties"])
+}

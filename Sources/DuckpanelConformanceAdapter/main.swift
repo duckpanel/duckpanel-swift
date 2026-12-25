@@ -14,6 +14,7 @@ let hello: [String: Any] = [
     "device_info", "lifecycle", "screen_load", "app_start", "frames", "hangs", "network",
     "session_start",
     "release_on_events",
+    "screen_on_events",
     "screenshot", "masking", "logs", "hang_errors", "native_frames", "exit_reasons", "previous_run",
   ],
   "skips": [

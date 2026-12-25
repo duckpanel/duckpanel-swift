@@ -150,6 +150,8 @@ Duckpanel doesn't detect screens automatically. In SwiftUI, add
 `$screen_load` (`$screen_name` and `$duration_ms`) and adds the current
 screen and a breadcrumb to error reports. While opted out, it still sets the
 current screen, but measures nothing and adds no breadcrumb.
+Tracked events, identity changes and user property updates include the current
+`$screen_name` when queued unless you supply your own value.
 
 Keep IDs out of screen names. For URL routers, use
 `analytics.screen(path: "/orders/8841?tab=2#items")`. It replaces IDs with

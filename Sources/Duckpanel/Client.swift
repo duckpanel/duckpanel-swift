@@ -1100,6 +1100,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       for (key, value) in automatic { props[key] = value }
     }
     if !errorCapture && !recovered {
+      if !performance, let currentScreen { props["$screen_name"] = currentScreen }
       for key in ["$release", "$update_id"] {
         if let value = settings.metadata[key] { props[key] = value }
       }
