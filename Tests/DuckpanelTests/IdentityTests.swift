@@ -149,11 +149,13 @@ extension Server {
   let s = try Server()
   defer { s.stop() }
   var options = s.options
+  options.environment = "production"
+  options.release = "2.1 (1)"
   options.appVersion = "2.1"
   options.screenSize = { CGSize(width: 390, height: 844) }
   let c = Duckpanel.initialize(projectKey: "a+b", options: options)
   c.register(["tier": "base"])
-  var caller = Dictionary(uniqueKeysWithValues: (0..<245).map { ("key\($0)", $0) })
+  var caller = Dictionary(uniqueKeysWithValues: (0..<244).map { ("key\($0)", $0) })
   c.track("atLimit", properties: caller)
   caller["extra"] = 1
   caller["another"] = 2
@@ -263,11 +265,13 @@ extension Server {
   let s = try Server()
   defer { s.stop() }
   var options = s.options
+  options.environment = "production"
+  options.release = "2.1 (1)"
   options.appVersion = "2.1"
   options.screenSize = { CGSize(width: 390, height: 844) }
   let c = Duckpanel.initialize(projectKey: "a+b", options: options)
-  // Eight automatic properties including the session ID, before the start mark.
-  let caller = Dictionary(uniqueKeysWithValues: (0..<(255 - 8)).map { ("key\($0)", $0) })
+  // Nine automatic properties including the session ID and release, before the start mark.
+  let caller = Dictionary(uniqueKeysWithValues: (0..<(255 - 9)).map { ("key\($0)", $0) })
   c.track("overLimit", properties: caller)
   c.track("next")
   c.track("atLimit", properties: caller)
