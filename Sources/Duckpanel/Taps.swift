@@ -5,6 +5,7 @@
   @MainActor private let excluded = NSHashTable<UIView>.weakObjects()
 
   extension UIView {
+    /// Whether to exclude this view and its subviews from rage click detection.
     @MainActor public var duckpanelNoFrustration: Bool {
       get { excluded.contains(self) }
       set {
@@ -25,6 +26,7 @@
   }
 
   extension View {
+    /// Excludes taps in this view’s bounds from rage click detection.
     @MainActor public func duckpanelNoFrustration() -> some View {
       overlay(TapMarker().allowsHitTesting(false).accessibilityHidden(true))
     }

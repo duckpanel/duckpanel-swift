@@ -858,6 +858,8 @@ public final class DuckpanelClient: @unchecked Sendable {
     queue.async {
       guard self.ready else { return }
       self.clearAttachments()
+      self.clearClicks()
+      self.recentTargets.removeAll()
       self.box.anonymous = UUID().uuidString
       self.box.user = nil
       self.box.properties = [:]
@@ -931,6 +933,8 @@ public final class DuckpanelClient: @unchecked Sendable {
   public func increment(_ key: String, by amount: Double = 1) {
     track("$add", properties: ["$add": [key: amount]])
   }
+  /// Remembers an account for this type and sends any supplied account properties.
+  /// Pass a nil ID to forget the account.
   public func group(_ type: String, id: String?, properties: [String: Any]? = nil) {
     group(type, id: id, rawProperties: properties)
   }

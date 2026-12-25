@@ -403,3 +403,25 @@ private let viewport = CGSize(width: 2000, height: 1000)
   await disabled.flush()
   #expect(try s.events().count == 11)
 }
+
+@Test func resetDropsRageClicks() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let clock = PerformanceClock()
+  var o = s.options
+  o.monotonicClock = clock.read
+  let c = Duckpanel.initialize(projectKey: "a+b", options: o)
+  defer { c.close() }
+  func click() {
+    c.recordClick(x: 400, y: 300, viewport: viewport, target: "pay")
+  }
+  click()
+  click()
+  c.reset()
+  click()
+  c.checkDue()
+  clock.advance(1000)
+  c.checkDue()
+  await c.flush()
+  #expect(try s.events().isEmpty)
+}
