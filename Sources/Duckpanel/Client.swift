@@ -225,6 +225,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     let networkName: (@Sendable (String, String, String) -> String?)?
     let hangThresholdMs: Int
     let hangErrorMs: Int
+    var groupsFile: URL { file.deletingPathExtension().appendingPathExtension("groups") }
     var runFile: URL { file.deletingPathExtension().appendingPathExtension("run") }
     let bundle: Bundle
     let exitRecordSource: ExitRecords.Source?
@@ -254,7 +255,20 @@ public final class DuckpanelClient: @unchecked Sendable {
       }
     }
   }
+  private func saveGroups() {
+    guard let settings else { return }
+    let file = settings.groupsFile
+    if settings.captureErrors && !optedOut && !box.groups.isEmpty,
+      let data = try? JSONEncoder().encode(box.groups),
+      (try? data.write(to: file, options: .atomic)) != nil
+    {
+      return
+    }
+    try? FileManager.default.removeItem(at: file)
+  }
+
   private func beginRun(_ initial: ExitRecords.Run) {
+    saveGroups()
     #if !os(watchOS)
       var initial = initial
       initial.environment = settings?.metadata["$environment"]
@@ -709,6 +723,13 @@ public final class DuckpanelClient: @unchecked Sendable {
       }
       func recover(_ report: Report) {
         var report = report
+        report["$groups"] = nil
+        if let data = try? Data(contentsOf: config.groupsFile),
+          let groups = try? JSONDecoder().decode([String: String].self, from: data),
+          !groups.isEmpty, validGroups(groups)
+        {
+          report["$groups"] = groups
+        }
         let time = report.removeValue(forKey: "time") as? Int64 ?? previous?.time
         _ = submit(report, settings: config, recovered: true, time: time)
       }
@@ -728,6 +749,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       installWriter(config)
     } else {
       CrashCapture.clear(file)
+      saveGroups()
       try? FileManager.default.removeItem(at: config.runFile)
       try? FileManager.default.removeItem(at: FatalWriter.path(file))
     }
@@ -780,6 +802,8 @@ public final class DuckpanelClient: @unchecked Sendable {
       self.box.anonymous = UUID().uuidString
       self.box.user = nil
       self.box.properties = [:]
+      self.box.groups = [:]
+      self.saveGroups()
       self.sessionID = UUID().uuidString
       self.errors.clear()
       self.clearHang()
@@ -813,6 +837,7 @@ public final class DuckpanelClient: @unchecked Sendable {
         self.fatalWriter = nil
         if let settings = self.settings {
           self.run = nil
+          self.saveGroups()
           try? FileManager.default.removeItem(at: settings.runFile)
           try? FileManager.default.removeItem(at: FatalWriter.path(settings.file))
         }
@@ -846,6 +871,42 @@ public final class DuckpanelClient: @unchecked Sendable {
   public func increment(_ key: String, by amount: Double = 1) {
     track("$add", properties: ["$add": [key: amount]])
   }
+  public func group(_ type: String, id: String?, properties: [String: Any]? = nil) {
+    group(type, id: id, rawProperties: properties)
+  }
+
+  package func group(_ type: String, id: String?, rawProperties: Any?) {
+    let supplied = rawProperties != nil
+    let data = (rawProperties as? Report).flatMap {
+      JSONSerialization.isValidJSONObject($0)
+        ? try? JSONSerialization.data(withJSONObject: $0) : nil
+    }
+    queue.async {
+      guard self.ready, !self.optedOut else { return }
+      var groups = self.box.groups
+      groups[type] = id
+      guard validGroupType(type), validGroups(groups) else {
+        self.warn("duckpanel: invalid group type, id or number of groups")
+        return
+      }
+      var update: Report?
+      if supplied {
+        guard let data, let props = try? JSONSerialization.jsonObject(with: data) as? Report,
+          validationError(name: "$group_set", props: props, errorCapture: false) == nil,
+          validationError(name: "$group_set", props: ["$set": props], errorCapture: false) == nil
+        else {
+          self.warn("duckpanel: invalid group properties")
+          return
+        }
+        if let id { update = ["$group_type": type, "$group_id": id, "$set": props] }
+      }
+      self.box.groups = groups
+      self.saveGroups()
+      self.save()
+      if let update { self.record("$group_set", update) }
+    }
+  }
+
   public func register(_ properties: [String: Any]) { submit(nil, properties, nil, nil) }
   private func updateMeasuring() {
     let kinds = Set(
@@ -942,7 +1003,7 @@ public final class DuckpanelClient: @unchecked Sendable {
 
   private static let reservedNames: Set<String> = [
     "$error", "$timing", "$app_start", "$screen_load", "$web_vitals", "$hang", "$frame_stats",
-    "$network_stats",
+    "$network_stats", "$group_set",
   ]
 
   private static let reservedProperties: Set<String> = [
@@ -972,7 +1033,9 @@ public final class DuckpanelClient: @unchecked Sendable {
         return
       }
       if Self.reservedNames.contains(name) {
-        let purpose = name == "$error" ? "error capture" : "performance measurement"
+        let purpose =
+          name == "$error"
+          ? "error capture" : name == "$group_set" ? "group updates" : "performance measurement"
         self.warn("duckpanel: \(name) is reserved for \(purpose)")
         return
       }
@@ -1115,6 +1178,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       if !sessionMarked || session != sessionID { props["$session_start"] = true }
     }
     props.merge(properties) { _, new in new }
+    if !performance && !recovered && !box.groups.isEmpty { props["$groups"] = box.groups }
     if errorCapture {
       guard let fitted = ErrorReports.budget(props, registered: box.properties) else {
         warn("duckpanel: error report exceeds 64 KiB")

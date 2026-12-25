@@ -180,7 +180,7 @@ extension Server {
   c.initialize(projectKey: "a+b", options: s.options)
   let names = [
     "$error", "$timing", "$app_start", "$screen_load", "$web_vitals", "$hang", "$frame_stats",
-    "$network_stats",
+    "$network_stats", "$group_set",
   ]
   for name in names { c.track(name) }
   c.track("open")
@@ -277,4 +277,68 @@ extension Server {
   #expect((rows.first?["props"] as? Report)?["$session_start"] as? Bool == true)
   #expect((rows.last?["props"] as? Report)?.count == 255)
   #expect(s.messages == ["duckpanel: more than 255 properties"])
+}
+
+@Test func groupMembership() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let first = Duckpanel.initialize(projectKey: "a+b", options: s.options)
+  first.group("team", id: "gone")
+  first.group("team", id: nil)
+  first.screen("Home")
+  first.register(["tier": "base"])
+  first.group("company", id: "acme", properties: ["plan": "pro"])
+  await first.flush()
+  first.close()
+  let c = Duckpanel.initialize(projectKey: "a+b", options: s.options)
+  c.optOut()
+  c.group("company", id: "ignored")
+  c.group("Invalid", id: "")
+  c.optIn()
+  c.track("open")
+  c.captureError("failure")
+  c.recordAppStart(ms: 10, kind: "warm")
+  c.time("work")
+  c.timeEnd("work")
+  c.reset()
+  c.track("reset")
+  await c.flush()
+  #expect(s.messages.isEmpty)
+  let rows = try s.events()
+  #expect(
+    rows.map { $0["event"] as? String } == [
+      "$group_set", "open", "$error", "$app_start", "$timing", "reset",
+    ])
+  let props = rows.compactMap { $0["props"] as? Report }
+  let set = try #require(props.first)
+  #expect(set["$group_type"] as? String == "company")
+  #expect(set["$group_id"] as? String == "acme")
+  #expect(set["$set"] as? [String: String] == ["plan": "pro"])
+  #expect(set["tier"] as? String == "base")
+  #expect(set["$screen_name"] as? String == "Home")
+  for p in props.prefix(3) { #expect(p["$groups"] as? [String: String] == ["company": "acme"]) }
+  for p in props.dropFirst(3) { #expect(p["$groups"] == nil) }
+}
+
+@Test func groupLimits() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let c = Duckpanel.initialize(projectKey: "a+b", options: s.options)
+  let groups = ["a": "1", "b": "2", "c": "3", "d": "4", "e": "5"]
+  c.group("Company", id: "x", properties: [:])
+  for (type, id) in groups { c.group(type, id: id) }
+  c.group("a", id: "1")
+  c.group("a", id: "", properties: [:])
+  c.group("a", id: String(repeating: "x", count: 256), properties: [:])
+  c.group("sixth", id: "x", properties: [:])
+  c.group("a", id: "x", rawProperties: [])
+  c.group("a", id: "x", properties: ["deep": [[[1]]]])
+  c.group("a", id: "x", properties: ["big": String(repeating: "x", count: 8192)])
+  c.track("check")
+  await c.flush()
+  #expect(s.messages.count == 7)
+  let rows = try s.events()
+  #expect(rows.count == 1)
+  let props = rows.first?["props"] as? Report
+  #expect(props?["$groups"] as? [String: String] == groups)
 }

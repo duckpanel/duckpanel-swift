@@ -27,3 +27,17 @@ private func validDepth(_ value: Any, remaining: Int) -> Bool {
   }
   return true
 }
+
+func validGroupType(_ type: String) -> Bool {
+  (1...40).contains(type.utf8.count)
+    && type.utf8.allSatisfy {
+      (97...122).contains($0) || (48...57).contains($0) || $0 == 95
+    }
+}
+
+func validGroups(_ groups: [String: String]) -> Bool {
+  groups.count <= 5
+    && groups.allSatisfy { type, id in
+      validGroupType(type) && (1...255).contains(id.unicodeScalars.count)
+    }
+}

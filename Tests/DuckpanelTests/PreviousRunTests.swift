@@ -66,8 +66,10 @@
     run.appVersion = "1.0"
     run.session = "previous-session"
     try JSONEncoder().encode(run).write(to: paths(server).run)
+    try saveGroups(server)
     let props = try await recovered(
       server, recordTime: recordTime, expectedTime: recordTime ?? 1000)
+    #expect(props["$groups"] as? [String: String] == ["team": "old"])
     #expect(props["$environment"] as? String == "old")
     #expect(props["$mechanism"] as? String == "anr")
     #expect(props["$release"] as? String == "old")
@@ -155,7 +157,9 @@
       run.time = 3000
       try JSONEncoder().encode(run).write(to: paths(server).run)
     }
+    try saveGroups(server)
     let props = try await recovered(server, expectedTime: time ?? 9_000_000)
+    #expect(props["$groups"] as? [String: String] == ["team": "old"])
     #expect(props["$error_type"] as? String == (kind == "signal" ? "SIGSEGV" : "Failure"))
     #expect(props["$mechanism"] as? String == kind)
     #expect(props["$release"] as? String == "old")
@@ -180,6 +184,7 @@
     o.performance.hangs = true
     o.hangErrorMs = 2000
     let previous = Duckpanel.initialize(projectKey: "a+b", options: o)
+    previous.group("team", id: "old")
     previous.screen("Home")
     previous.track("old-crumb")
     previous.holdHang([address])
@@ -192,6 +197,7 @@
     try saved.write(to: hangPath, options: .atomic)
     try FileManager.default.removeItem(at: paths(server).run)
     let props = try await recovered(server, expectedTime: 1234)
+    #expect(props["$groups"] as? [String: String] == ["team": "old"])
     #expect(props["$environment"] as? String == "old")
     #expect(props["$mechanism"] as? String == "hang")
     #expect(props["$release"] as? String == "old")
@@ -219,5 +225,26 @@
     #expect(props["$release"] == nil)
     #expect(props["$app_version"] == nil)
     #expect(props["$session_id"] as? String == "previous-session")
+  }
+#endif
+
+#if os(macOS)
+  private func saveGroups(_ server: Server, type: String = "team") throws {
+    let file = try paths(server).run.deletingPathExtension().appendingPathExtension("groups")
+    try JSONEncoder().encode([type: "old"]).write(to: file)
+  }
+
+  @Test(arguments: [true, false])
+  func groupRecoveryWithoutValidSnapshot(missing: Bool) async throws {
+    let server = try Server()
+    defer { server.stop() }
+    let files = try paths(server)
+    var box = Outbox()
+    box.groups = ["team": "current"]
+    try box.save(files.file)
+    try JSONEncoder().encode(oldRun).write(to: files.run)
+    if !missing { try saveGroups(server, type: "Invalid") }
+    let props = try await recovered(server)
+    #expect(props["$groups"] == nil)
   }
 #endif

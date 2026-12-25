@@ -310,6 +310,7 @@ func appStarts(mode: String) async throws {
       return
     }
     #expect(ticks.starts == 1)
+    client.group("company", id: "acme")
     for ms in [0.0, 3, 7, 23, 724] {
       time.set(ms)
       ticks.fire?()
@@ -328,6 +329,7 @@ func appStarts(mode: String) async throws {
     #expect(rows.count == 1)
     #expect(rows.first?["event"] as? String == "$frame_stats")
     let props = rows.first?["props"] as? Report
+    #expect(props?["$groups"] == nil)
     #expect(props?["$scene"] as? String == "unknown")
     #expect(props?["$buckets"] as? [Int] == [2, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0])
     client.close()

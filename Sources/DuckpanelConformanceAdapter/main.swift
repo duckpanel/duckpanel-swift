@@ -12,7 +12,7 @@ let hello: [String: Any] = [
   "capabilities": [
     "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "dev_environment",
     "device_info", "lifecycle", "screen_load", "app_start", "frames", "hangs", "network",
-    "session_start",
+    "session_start", "groups",
     "release_on_events",
     "screen_on_events",
     "screenshot", "masking", "logs", "hang_errors", "native_frames", "exit_reasons", "previous_run",
@@ -241,6 +241,9 @@ while let line = readLine() {
   case "route_name": value = Duckpanel.routeName(args["route"] as? String ?? "")
   case "time": client.time(args["name"] as? String ?? "")
   case "time_end": client.timeEnd(args["name"] as? String ?? "", properties: props)
+  case "group":
+    client.group(
+      args["type"] as? String ?? "", id: args["group_id"] as? String, rawProperties: args["props"])
   case "track": client.track(args["event"] as? String ?? "", properties: props, ttl: input["ttl"])
   case "identify": client.identify(args["user_id"] as? String ?? "")
   case "set": client.setUserProperties(props)

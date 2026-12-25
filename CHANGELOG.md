@@ -52,3 +52,4 @@ duckpanel contract 1.2.
   existing unresolved issue.
 - Include available release and update IDs on every event, along with non-production
   environments. Simulator events now include `$environment: development` by default.
+- Remember accounts with `group` and include them on ordinary events and errors.

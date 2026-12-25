@@ -73,6 +73,26 @@ Lifetimes accept whole, nonnegative months, weeks and days totaling 1–3650 day
 Calendar months use UTC. The shorter of the default and event lifetime applies.
 In this example, exports expire after seven days. Internal events use the default.
 
+## Groups
+
+Associate events and errors with up to five accounts, one per group type.
+Passing properties also queues a `$group_set` event for that account.
+
+```swift
+client.group("company", id: "acme", properties: ["plan": "pro"])
+client.group("team", id: "design")
+client.track("export completed")
+client.group("team", id: nil)
+```
+
+The export carries both accounts in `$groups`. The last call forgets the team.
+Use 1–40 lowercase ASCII letters, digits or underscores for the type and
+1–255 Unicode scalars for the ID. Invalid calls warn and leave accounts unchanged.
+
+Accounts survive restarts and opt-out. While opted out, the client ignores
+group calls. Reset clears all accounts. Performance events and summaries omit
+groups. Recovered errors use the accounts saved for the previous run.
+
 ## Opt out
 
 `client.optOut()` clears pending work and stops collection. The choice persists

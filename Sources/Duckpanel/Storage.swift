@@ -24,6 +24,7 @@ struct Outbox {
   var distinctID: String { user ?? anonymous }
   var choice: Bool?
   var sample: Double?
+  var groups = [String: String]()
   var properties = [String: Any]()
   var rows = [WireEvent]()
   var batches = [Batch]()
@@ -126,6 +127,7 @@ struct Outbox {
           as [String: Any]
       },
     ]
+    state["groups"] = groups
     state["sample"] = sample
     state["user"] = user
     state["choice"] = choice
@@ -146,6 +148,9 @@ struct Outbox {
     else { throw invalid }
     var box = Outbox()
     if let sample = state["sample"] as? Double, (0..<1).contains(sample) { box.sample = sample }
+    if let groups = state["groups"] as? [String: String], validGroups(groups) {
+      box.groups = groups
+    }
     box.dropped = dropped
     box.sequence = state["journal_seq"] as? Int ?? 0
     if state["anonymous"] != nil {
