@@ -355,3 +355,23 @@ extension Server {
   let props = rows.first?["props"] as? Report
   #expect(props?["$groups"] as? [String: String] == groups)
 }
+
+@Test func refusedGroupSet() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let c = Duckpanel.initialize(projectKey: "a+b", options: s.options)
+  defer { c.close() }
+  c.group("team", id: "old")
+  c.track("first")
+  await c.flush()
+  let first = try #require(try s.events().first?["props"] as? Report)
+  c.register(Dictionary(uniqueKeysWithValues: (0..<(255 - first.count)).map { ("p\($0)", 1) }))
+  c.group("team", id: "new", properties: ["plan": "pro"])
+  c.track("next")
+  await c.flush()
+  #expect(s.messages.contains { $0.contains("255") })
+  let rows = try s.events()
+  #expect(rows.compactMap { $0["event"] as? String } == ["first", "next"])
+  let props = rows.last?["props"] as? Report
+  #expect(props?["$groups"] as? [String: String] == ["team": "old"])
+}

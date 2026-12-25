@@ -960,10 +960,14 @@ public final class DuckpanelClient: @unchecked Sendable {
         }
         if let id { update = ["$group_type": type, "$group_id": id, "$set": props] }
       }
+      let previous = self.box.groups
       self.box.groups = groups
+      if let update, !self.record("$group_set", update) {
+        self.box.groups = previous
+        return
+      }
       self.saveGroups()
       self.save()
-      if let update { self.record("$group_set", update) }
     }
   }
 
@@ -1201,12 +1205,13 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
   }
 
+  @discardableResult
   private func record(
     _ name: String, _ properties: [String: Any], time: Int64? = nil, parts: TTL? = nil,
     supplied: Bool = false, errorCapture: Bool = false, performance: Bool = false,
     recovered: Bool = false, attachments: [Attachment] = []
-  ) {
-    guard let settings, !optedOut else { return }
+  ) -> Bool {
+    guard let settings, !optedOut else { return false }
     let time = time ?? settings.clock()
     var days = settings.ttl?.eventDays(at: time)
     if supplied && !name.hasPrefix("$") {
@@ -1242,7 +1247,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     if errorCapture {
       guard let fitted = ErrorReports.budget(props, registered: box.properties) else {
         warn("duckpanel: error report exceeds 64 KiB")
-        return
+        return false
       }
       props = fitted
     }
@@ -1250,7 +1255,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       let row = WireEvent(
         name: name, time: time, distinctID: box.distinctID, props: props, ttlDays: days,
         errorCapture: errorCapture, warn: warn)
-    else { return }
+    else { return false }
     if !errorCapture && !performance {
       errors.track(name, props: properties, time: time)
       if let crumb = errors.trail.last { fatalWriter?.append(crumb) }
@@ -1270,7 +1275,7 @@ public final class DuckpanelClient: @unchecked Sendable {
         counts.appends += 1
       #endif
     } catch { storageWarning() }
-    if closed { return }
+    if closed { return true }
     if box.rows.count >= settings.size {
       buildPending()
     } else if errorCapture || name == "$identify" {
@@ -1278,6 +1283,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     } else {
       snapshot?.schedule(deadline: .now() + .milliseconds(100))
     }
+    return true
   }
 
   // Acknowledge durable storage without waiting for HTTP.
