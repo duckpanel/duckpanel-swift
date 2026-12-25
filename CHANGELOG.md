@@ -43,3 +43,5 @@ duckpanel contract 1.2.
 - Reports sent at the next launch about the previous run (a saved crash, a saved
   hang or the system's exit record) now carry that run's release, app version and
   session, and leave out any of these the run did not save.
+- Those reports also carry the time the crash, hang or exit happened in that run
+  and that run's environment.

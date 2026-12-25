@@ -12,7 +12,7 @@ let hello: [String: Any] = [
   "capabilities": [
     "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "dev_environment",
     "device_info", "lifecycle", "screen_load", "app_start", "frames", "hangs", "network",
-    "screenshot", "masking", "logs", "hang_errors", "native_frames", "exit_reasons",
+    "screenshot", "masking", "logs", "hang_errors", "native_frames", "exit_reasons", "previous_run",
   ],
   "skips": [
     "C-PLAT-5": "The adapter has no host app bundle version.",
@@ -126,12 +126,15 @@ func options(_ input: Object) -> DuckpanelOptions {
   o.rawEndpoint = input["endpoint"]
   o.storageDirectory = stateDirectory
   o.exitRecordSource = { _, _ in
-    guard let reason = try? String(contentsOf: exitFile, encoding: .utf8) else { return nil }
+    guard let record = try? String(contentsOf: exitFile, encoding: .utf8) else { return nil }
+    let fields = record.components(separatedBy: "\n")
+    let reason = fields[0]
+    let time = fields.dropFirst().first.flatMap { Int64($0) }
     switch reason {
-    case "anr": return (.anr, nil)
-    case "oom": return (.oom, nil)
-    case "oom_probable": return (.oomProbable, nil)
-    case "exit": return (.exit(reason), nil)
+    case "anr": return (.anr, time)
+    case "oom": return (.oom, time)
+    case "oom_probable": return (.oomProbable, time)
+    case "exit": return (.exit(reason), time)
     default: return nil
     }
   }
@@ -212,7 +215,9 @@ while let line = readLine() {
     if boolean(args["recovers"]) != false { client.recordHang(duration) }
   case "last_exit":
     do {
-      try (args["reason"] as? String ?? "").write(to: exitFile, atomically: true, encoding: .utf8)
+      let time = Int64(Date().timeIntervalSince1970 * 1000)
+      let reason = args["reason"] as? String ?? ""
+      try "\(reason)\n\(time)".write(to: exitFile, atomically: true, encoding: .utf8)
     } catch {
       send(["id": id, "ok": false, "error": error.localizedDescription])
       continue
