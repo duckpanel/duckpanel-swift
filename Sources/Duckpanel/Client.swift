@@ -245,7 +245,8 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var sending = false
   private var run: ExitRecords.Run? {
     didSet {
-      guard let run, let settings else { return }
+      guard var run, let settings else { return }
+      run.time = settings.clock()
       do { try JSONEncoder().encode(run).write(to: settings.runFile, options: .atomic) } catch {
         try? FileManager.default.removeItem(at: settings.runFile)
       }
@@ -254,6 +255,7 @@ public final class DuckpanelClient: @unchecked Sendable {
   private func beginRun(_ initial: ExitRecords.Run) {
     #if !os(watchOS)
       var initial = initial
+      initial.environment = settings?.metadata["$environment"]
       initial.release = settings?.metadata["$release"]
       initial.appVersion = automatic["$app_version"]
       initial.session = sessionID
@@ -493,6 +495,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       report["$frames"] = stack.frames
       report["$modules"] = stack.modules
       heldHang = report
+      report["time"] = settings.clock()
       try? JSONSerialization.data(withJSONObject: report).write(
         to: settings.hangFile, options: .atomic)
     }
@@ -689,16 +692,24 @@ public final class DuckpanelClient: @unchecked Sendable {
     #endif
     if config.captureErrors && !optedOut {
       let initial = ExitRecords.Run.start(config.bundle)
+      let previous = (try? Data(contentsOf: config.runFile)).flatMap {
+        try? JSONDecoder().decode(ExitRecords.Run.self, from: $0)
+      }
+      func recover(_ report: Report) {
+        var report = report
+        let time = report.removeValue(forKey: "time") as? Int64 ?? previous?.time
+        _ = submit(report, settings: config, recovered: true, time: time)
+      }
       if let report = FatalWriter.recover(file)
         ?? ExitRecords.recover(
-          config.runFile, current: initial, platform: automatic["$platform"] ?? "",
+          previous, current: initial, platform: automatic["$platform"] ?? "",
           hang: config.hangFile, source: config.exitRecordSource, metadata: config.metadata)
       {
-        _ = submit(report, settings: config, recovered: true)
+        recover(report)
       } else if config.hangErrorMs > 0, let data = try? Data(contentsOf: config.hangFile),
         let hang = try? JSONSerialization.jsonObject(with: data) as? Report
       {
-        _ = submit(hang, settings: config, recovered: true)
+        recover(hang)
       }
       CrashCapture.clear(file)
       beginRun(initial)
@@ -993,7 +1004,8 @@ public final class DuckpanelClient: @unchecked Sendable {
 
   /// A recovered report describes an earlier run: it keeps only the identity that run saved.
   private func submit(
-    _ input: Report, settings: Settings, handledCapture: Bool = false, recovered: Bool = false
+    _ input: Report, settings: Settings, handledCapture: Bool = false, recovered: Bool = false,
+    time savedTime: Int64? = nil
   ) -> (() -> Void)? {
     var report = input
     report["$repeats"] = 0
@@ -1010,8 +1022,9 @@ public final class DuckpanelClient: @unchecked Sendable {
       warn("duckpanel: invalid error report")
       return nil
     }
-    let time = settings.clock()
-    guard let repeats = errors.limiter.admit(snapshot, at: time) else { return nil }
+    let now = settings.clock()
+    let time = savedTime ?? now
+    guard let repeats = errors.limiter.admit(snapshot, at: now) else { return nil }
     snapshot["$repeats"] = repeats
     snapshot["$attachments"] = nil
     guard !closed, let sources = settings.attachments, sources.eligible(snapshot),
@@ -1022,7 +1035,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     }
     if !handledCapture {
       let items = CrashCapture.load(
-        settings.file, sources: sources, screen: input["$screen_name"] as? String, now: time)
+        settings.file, sources: sources, screen: input["$screen_name"] as? String, now: now)
       let accepted = Attachments.accepted(items, count: held.count, bytes: heldBytes)
       if !accepted.isEmpty { snapshot["$attachments"] = accepted.map(\.descriptor) }
       record(
@@ -1088,7 +1101,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       errors.track(name, props: properties, time: time)
       if let crumb = errors.trail.last { fatalWriter?.append(crumb) }
     }
-    if !summary {
+    if !summary && !recovered {
       lastEvent = time
       sessionID = session
     }

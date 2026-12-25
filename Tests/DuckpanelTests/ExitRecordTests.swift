@@ -54,15 +54,13 @@
     #expect(result == allowed.contains(mode))
   }
 
-  @Test func recoverWithoutSource() throws {
+  @Test func recoverWithoutSource() {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: path) }
     var previous = current
     previous.foreground = true
-    try JSONEncoder().encode(previous).write(to: path)
     func recover(_ platform: String) -> Report? {
       ExitRecords.recover(
-        path, current: current, platform: platform, hang: path.appendingPathExtension("hang"),
+        previous, current: current, platform: platform, hang: path.appendingPathExtension("hang"),
         source: nil, metadata: [:])
     }
     #expect(recover("macos") == nil)
@@ -101,16 +99,16 @@
     }
     o.exitRecordSource = { previous, hasHang in
       if ["crash", "off", "out"].contains(mode) { Issue.record("Unexpected exit read") }
-      if mode == "confirmed" { return .oom }
-      if mode == "exit" { return .exit("Killed") }
+      if mode == "confirmed" { return (.oom, nil) }
+      if mode == "exit" { return (.exit("Killed"), nil) }
       if mode == "hang" || mode == "oom" {
         guard let previous else { return nil }
         return ExitRecords.deducesOOM(
           previous, current: current, platform: "ios", simulator: false, onMac: false,
           hang: hasHang)
-          ? .oomProbable : nil
+          ? (.oomProbable, nil) : nil
       }
-      return .anr
+      return (.anr, nil)
     }
     o.beforeSend = { report in
       var copy = report

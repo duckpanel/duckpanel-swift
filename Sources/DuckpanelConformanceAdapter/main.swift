@@ -128,10 +128,10 @@ func options(_ input: Object) -> DuckpanelOptions {
   o.exitRecordSource = { _, _ in
     guard let reason = try? String(contentsOf: exitFile, encoding: .utf8) else { return nil }
     switch reason {
-    case "anr": return .anr
-    case "oom": return .oom
-    case "oom_probable": return .oomProbable
-    case "exit": return .exit(reason)
+    case "anr": return (.anr, nil)
+    case "oom": return (.oom, nil)
+    case "oom_probable": return (.oomProbable, nil)
+    case "exit": return (.exit(reason), nil)
     default: return nil
     }
   }

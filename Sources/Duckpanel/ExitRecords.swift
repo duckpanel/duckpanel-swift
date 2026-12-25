@@ -5,7 +5,7 @@ package enum ExitRecords {
     case oom, oomProbable, anr
     case exit(String)
   }
-  package typealias Source = @Sendable (Run?, Bool) -> Record?
+  package typealias Source = @Sendable (Run?, Bool) -> (Record, Int64?)?
   package struct Run: Codable, Sendable {
     var version: String
     var build: String
@@ -18,6 +18,8 @@ package enum ExitRecords {
     var release: String?
     var appVersion: String?
     var session: String?
+    var environment: String?
+    var time: Int64?
 
     static func start(_ bundle: Bundle) -> Run {
       Run(
@@ -53,16 +55,14 @@ package enum ExitRecords {
   }
 
   static func recover(
-    _ path: URL, current: Run, platform: String, hang: URL, source: Source?, metadata: Report
+    _ previous: Run?, current: Run, platform: String, hang: URL, source: Source?, metadata: Report
   ) -> Report? {
-    let previous = (try? Data(contentsOf: path)).flatMap {
-      try? JSONDecoder().decode(Run.self, from: $0)
-    }
     let hasHang = FileManager.default.fileExists(atPath: hang.path)
     let record: Record
+    var recordTime: Int64?
     if let source {
       guard let injected = source(previous, hasHang) else { return nil }
-      record = injected
+      (record, recordTime) = injected
     } else {
       guard let previous,
         deducesOOM(
@@ -93,6 +93,8 @@ package enum ExitRecords {
     report["$release"] = previous?.release
     report["$app_version"] = previous?.appVersion
     report["$session_id"] = previous?.session
+    report["$environment"] = previous?.environment
+    report["time"] = recordTime ?? previous?.time
     return report
   }
 }
