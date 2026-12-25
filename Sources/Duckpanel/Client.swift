@@ -326,6 +326,12 @@ public final class DuckpanelClient: @unchecked Sendable {
     post.setValue("gzip", forHTTPHeaderField: "Content-Encoding")
     var metadata = ["$environment": o.environment]
     metadata["$release"] = o.release
+    if o.release == nil, let appVersion, !appVersion.isEmpty,
+      let build = o.bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+      !build.isEmpty
+    {
+      metadata["$release"] = "\(appVersion) (\(build))"
+    }
     metadata["$debug_id"] = o.debugID
     metadata["$update_id"] = o.updateID
     let rate = o.performanceSampleRate
@@ -1092,6 +1098,14 @@ public final class DuckpanelClient: @unchecked Sendable {
     var props: Report = errorCapture || performance ? [:] : box.properties
     if !performance {
       for (key, value) in automatic { props[key] = value }
+    }
+    if !errorCapture && !recovered {
+      for key in ["$release", "$update_id"] {
+        if let value = settings.metadata[key] { props[key] = value }
+      }
+      if let environment = settings.metadata["$environment"], environment != "production" {
+        props["$environment"] = environment
+      }
     }
     if recovered {
       props["$app_version"] = nil

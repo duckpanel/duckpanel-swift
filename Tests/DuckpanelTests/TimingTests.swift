@@ -19,6 +19,7 @@ private final class TimerClock: @unchecked Sendable {
   o.monotonicClock = clock.read
   o.clock = { Int64(wall.read()) }
   o.environment = "development"
+  o.release = "r1"
   let c = Duckpanel.initialize(projectKey: "a+b", options: o)
   c.register(["plan": "pro", "$platform": "super"])
   c.time("checkout")
@@ -40,7 +41,9 @@ private final class TimerClock: @unchecked Sendable {
   #expect(p["cart"] as? Int == 3)
   #expect(p["$session_id"] != nil)
   #expect(try #require(p["$platform"] as? String) != "super")
-  for key in ["plan", "$locale", "$screen", "$environment"] { #expect(p[key] == nil) }
+  for key in ["plan", "$locale", "$screen"] { #expect(p[key] == nil) }
+  #expect(p["$environment"] as? String == "development")
+  #expect(p["$release"] as? String == "r1")
   let error = try #require(rows.last?["props"] as? [String: Any])
   #expect((error["$trail"] as? [Any])?.isEmpty == true)
   #expect(s.messages.count == 3)
@@ -181,6 +184,7 @@ private final class TimerClock: @unchecked Sendable {
   let s = try Server()
   defer { s.stop() }
   var o = s.options
+  o.release = "r1"
   o.flushAt = 1
   let c = Duckpanel.initialize(projectKey: "a+b", options: o)
   for i in 0...10 {
@@ -195,6 +199,7 @@ private final class TimerClock: @unchecked Sendable {
   let props = try s.events().compactMap { $0["props"] as? Report }
   #expect(props.count == 62)
   #expect(props.allSatisfy { $0["$session_start"] == nil })
+  #expect(props.allSatisfy { $0["$release"] as? String == "r1" })
   #expect(
     Set(props.compactMap { $0["$scene"] as? String }) == Set((0..<10).map(String.init) + ["other"]))
   #expect(

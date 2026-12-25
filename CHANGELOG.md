@@ -46,3 +46,8 @@ duckpanel contract 1.2.
 - Those reports also carry the time the crash, hang or exit happened in that run
   and that run's environment.
 - Mark the first event of each session with `$session_start` and warn when dropping reserved properties.
+- Default `$release` to the app version and build number when both are available.
+  Errors that previously had no release can now change the release list of an
+  existing unresolved issue.
+- Include available release and update IDs on every event, along with non-production
+  environments. Simulator events now include `$environment: development` by default.

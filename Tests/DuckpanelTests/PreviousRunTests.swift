@@ -36,6 +36,7 @@
     #expect(props["time"] == nil)
     #expect(props["$session_start"] == nil)
     #expect(current?["$session_start"] as? Bool == true)
+    #expect(current?["$release"] as? String == "new")
     #expect(current?["$session_id"] as? String == initial.session)
     #expect(current?["$session_id"] as? String != props["$session_id"] as? String)
     let trail = try #require(props["$trail"] as? [Report])

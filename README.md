@@ -374,6 +374,14 @@ elsewhere. Where available, `$screen` gives the main screen size in points
 (for example, `390x844`). The environment defaults to `development` in simulators
 and `production` elsewhere. Set `options.environment` to override it.
 
+Every event, including performance summaries, carries `$release` and `$update_id`
+when available. Set these with `options.release` and `options.updateID`. Without
+an explicit release, Duckpanel combines the resolved app version and
+`CFBundleVersion` as `2.1 (42)` when both are nonempty. Otherwise it omits the release.
+
+Every event includes `$environment` outside production. Errors include it even in
+production. Recovered reports use only metadata saved from the previous run.
+
 ## Development
 
 Run `./scripts/check.sh` for the macOS build and tests, simulator builds for
