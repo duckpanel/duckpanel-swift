@@ -19,6 +19,7 @@ duckpanel contract 1.2.
 
 ## Unreleased
 
+- Observe taps on iOS for rage clicks and allow UIKit and SwiftUI views to opt out.
 - Detect rage clicks and send `$frustration` events unless disabled.
 - Include the current `$screen_name` on tracked events, identity changes and user property updates.
 - Measure custom durations with `time(_:)` and `timeEnd(_:properties:)`.

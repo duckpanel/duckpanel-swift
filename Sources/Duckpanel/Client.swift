@@ -392,6 +392,9 @@ public final class DuckpanelClient: @unchecked Sendable {
         self.measuring = Measuring(
           client: self, center: center, clock: config.monotonicClock, factory: factory,
           launch: launch, watchdogPost: watchdogPost, errorMs: config.hangErrorMs)
+        #if os(iOS)
+          if config.frustration { self.measuring?.taps = TapObserver(client: self, center: center) }
+        #endif
       }
     }
     queue.async { [self, warnings] in

@@ -123,6 +123,20 @@ It records the `rage_click` kind, first target and position, tap count and
 current screen when known. Set `options.frustration = false` to disable it.
 Performance sampling does not affect rage clicks.
 
+A passive gesture recogniser on each key window observes single-finger taps
+without cancelling or delaying touches. It ignores multi-touch gestures and
+taps in text fields, text views and search bars. To exclude an area, set
+`view.duckpanelNoFrustration = true` in UIKit or apply
+`.duckpanelNoFrustration()` in SwiftUI.
+
+The target is the view's class name, optionally followed by `#` and its
+`accessibilityIdentifier`, up to 120 characters in total. An
+`accessibilityIdentifier` is used only when it is 1 to 40 ASCII letters,
+underscores or hyphens and starts with a letter. Any other identifier, for
+example one containing digits or an email address, is ignored and the target
+is the class name alone. SwiftUI taps report the hosting view's class.
+The SDK never reads titles, labels, text or values for the target.
+
 macOS, tvOS, watchOS and visionOS apps have no input hook yet and send no
 rage clicks. The macOS conformance adapter feeds simulated clicks directly
 to the shared detector.

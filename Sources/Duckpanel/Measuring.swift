@@ -68,6 +68,9 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
 #endif
 
 @MainActor final class Measuring {
+  #if os(iOS)
+    var taps: TapObserver?
+  #endif
   typealias Factory = @MainActor @Sendable () -> TickSource
   #if os(watchOS)
     static var active: Notification.Name? {
@@ -345,6 +348,10 @@ func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
   }
 
   func close() {
+    #if os(iOS)
+      taps?.close()
+      taps = nil
+    #endif
     launching = false
     enabled = false
     appEnabled = false
