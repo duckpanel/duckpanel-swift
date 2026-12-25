@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Mark the first event of each session with `$session_start` and warn when dropping reserved properties.
+
 ## 0.1.0 (2026-12-21)
 
 Initial Swift SDK for iOS, macOS, tvOS, watchOS and visionOS, meeting

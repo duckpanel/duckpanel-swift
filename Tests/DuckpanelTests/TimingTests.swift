@@ -194,6 +194,7 @@ private final class TimerClock: @unchecked Sendable {
   await next.flush()
   let props = try s.events().compactMap { $0["props"] as? Report }
   #expect(props.count == 62)
+  #expect(props.allSatisfy { $0["$session_start"] == nil })
   #expect(
     Set(props.compactMap { $0["$scene"] as? String }) == Set((0..<10).map(String.init) + ["other"]))
   #expect(

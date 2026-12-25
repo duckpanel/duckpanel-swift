@@ -12,6 +12,7 @@ let hello: [String: Any] = [
   "capabilities": [
     "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "dev_environment",
     "device_info", "lifecycle", "screen_load", "app_start", "frames", "hangs", "network",
+    "session_start",
     "screenshot", "masking", "logs", "hang_errors", "native_frames", "exit_reasons", "previous_run",
   ],
   "skips": [

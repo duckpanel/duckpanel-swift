@@ -187,9 +187,11 @@ public final class DuckpanelClient: @unchecked Sendable {
   private var lastHang: Double?
   private var currentScreen: String? { didSet { publishCrashPlan() } }
   private var errors = ErrorReports()
+  private var sessionMarked = false
   private var sessionID = UUID().uuidString {
     didSet {
       if sessionID != oldValue {
+        sessionMarked = false
         fatalWriter?.updateSession(sessionID)
         run?.session = sessionID
       }
@@ -683,6 +685,10 @@ public final class DuckpanelClient: @unchecked Sendable {
     } catch {
       warn("duckpanel: could not read storage, starting empty")
     }
+    if !Self.reservedProperties.isDisjoint(with: box.properties.keys) {
+      box.properties = box.properties.filter { !Self.reservedProperties.contains($0.key) }
+      warn("duckpanel: dropped reserved properties")
+    }
     if box.sample == nil { box.sample = Double.random(in: 0..<1) }
     optedOut = box.choice ?? defaultOut
     updateMeasuring()
@@ -933,14 +939,22 @@ public final class DuckpanelClient: @unchecked Sendable {
     "$network_stats",
   ]
 
+  private static let reservedProperties: Set<String> = [
+    "$session_start", "$groups", "$referrer_host", "$utm_source", "$utm_medium", "$utm_campaign",
+    "$utm_term", "$utm_content",
+  ]
+
   private func submit(_ name: String?, _ properties: [String: Any], _ ttl: Any?, _ time: Int64?) {
+    let filtered = properties.filter { !Self.reservedProperties.contains($0.key) }
+    let dropped = filtered.count != properties.count
     let data =
-      JSONSerialization.isValidJSONObject(properties)
-      ? try? JSONSerialization.data(withJSONObject: properties) : nil
+      JSONSerialization.isValidJSONObject(filtered)
+      ? try? JSONSerialization.data(withJSONObject: filtered) : nil
     let parts = TTL(parts: ttl)
     let supplied = ttl != nil
     let enqueue: @Sendable () -> Void = {
       guard self.ready, !self.optedOut else { return }
+      if dropped { self.warn("duckpanel: dropped reserved properties") }
       guard let data, let props = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
       else {
         self.warn("duckpanel: properties cannot be encoded as JSON")
@@ -1083,6 +1097,7 @@ public final class DuckpanelClient: @unchecked Sendable {
       props["$app_version"] = nil
     } else if !summary {
       props["$session_id"] = session
+      if !sessionMarked || session != sessionID { props["$session_start"] = true }
     }
     props.merge(properties) { _, new in new }
     if errorCapture {
@@ -1104,6 +1119,7 @@ public final class DuckpanelClient: @unchecked Sendable {
     if !summary && !recovered {
       lastEvent = time
       sessionID = session
+      sessionMarked = true
     }
     for item in attachments { held[item.id] = item }
     box.rows.append(row)

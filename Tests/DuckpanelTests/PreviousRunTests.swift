@@ -34,6 +34,8 @@
     let props = try #require(errors.first?["props"] as? Report)
     let current = rows.first { $0["event"] as? String == "new-crumb" }?["props"] as? Report
     #expect(props["time"] == nil)
+    #expect(props["$session_start"] == nil)
+    #expect(current?["$session_start"] as? Bool == true)
     #expect(current?["$session_id"] as? String == initial.session)
     #expect(current?["$session_id"] as? String != props["$session_id"] as? String)
     let trail = try #require(props["$trail"] as? [Report])

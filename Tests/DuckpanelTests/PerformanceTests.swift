@@ -114,6 +114,8 @@ private final class PerformanceClock: @unchecked Sendable {
     props.compactMap { $0["$duration_ms"] as? Int } == [812] + Array(repeating: 240, count: 60) + [
       250
     ])
+  #expect(props.first?["$session_start"] as? Bool == true)
+  #expect(props.dropFirst().allSatisfy { $0["$session_start"] == nil })
   #expect(props.first?["$start_kind"] as? String == "cold")
   #expect(props.dropFirst().allSatisfy { $0["$screen_name"] as? String == "Home" })
   #expect(props.allSatisfy { $0["$session_id"] != nil && $0["plan"] == nil })

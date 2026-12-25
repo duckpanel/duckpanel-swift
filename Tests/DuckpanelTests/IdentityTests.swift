@@ -153,9 +153,10 @@ extension Server {
   options.screenSize = { CGSize(width: 390, height: 844) }
   let c = Duckpanel.initialize(projectKey: "a+b", options: options)
   c.register(["tier": "base"])
-  var caller = Dictionary(uniqueKeysWithValues: (0..<246).map { ("key\($0)", $0) })
+  var caller = Dictionary(uniqueKeysWithValues: (0..<245).map { ("key\($0)", $0) })
   c.track("atLimit", properties: caller)
   caller["extra"] = 1
+  caller["another"] = 2
   c.track("overLimit", properties: caller)
   await c.flush()
 
@@ -191,4 +192,42 @@ extension Server {
   }
   let events = try s.events()
   #expect(events.map { $0["event"] as? String } == ["open"])
+}
+
+@Test func sessionStart() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let c = Duckpanel.initialize(projectKey: "a+b", options: s.options)
+  c.track("")
+  c.track("first", at: 0)
+  c.track("second", at: 1)
+  c.track("idle", at: 1_800_002)
+  c.reset()
+  c.track("reset")
+  await c.flush()
+  let props = try s.events().compactMap { $0["props"] as? Report }
+  #expect(props.map { $0["$session_start"] as? Bool } == [true, nil, true, true])
+}
+
+@Test func reservedProperties() async throws {
+  let s = try Server()
+  defer { s.stop() }
+  let c = Duckpanel.initialize(projectKey: "a+b", options: s.options)
+  let keys = [
+    "$session_start", "$groups", "$referrer_host", "$utm_source", "$utm_medium", "$utm_campaign",
+    "$utm_term", "$utm_content",
+  ]
+  let reserved = Dictionary(uniqueKeysWithValues: keys.map { ($0, "x") })
+  c.register(reserved)
+  c.track("first")
+  c.track("second", properties: reserved)
+  c.setUserProperties(reserved)
+  await c.flush()
+  let props = try s.events().compactMap { $0["props"] as? Report }
+  try #require(props.count == 3)
+  #expect(props[0]["$session_start"] as? Bool == true)
+  #expect(keys.dropFirst().allSatisfy { props[0][$0] == nil })
+  #expect(keys.allSatisfy { props[1][$0] == nil && props[2][$0] == nil })
+  #expect(props[2]["$set"] as? [String: String] == reserved)
+  #expect(s.messages.count == 2)
 }
