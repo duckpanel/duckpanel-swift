@@ -258,7 +258,9 @@
     }
   }
 
-  private func metadata(_ server: Server, git: Fields?, env: Fields = [:]) throws -> Fields {
+  private func metadata(
+    _ server: Server, git: Fields?, tracked: Bool = true, env: Fields = [:]
+  ) throws -> Fields {
     let root = server.directory
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let stub = root.appendingPathComponent("git")
@@ -267,7 +269,7 @@
       cd "$2" || exit 1
       shift 2
       case "$*" in
-        'rev-parse HEAD:./') exit 0 ;;
+        'rev-parse HEAD:./') exit \(tracked ? 0 : 1) ;;
         'rev-parse HEAD') cat commit ;;
         'branch --show-current') cat branch ;;
         'remote get-url origin') cat repository ;;
@@ -315,7 +317,14 @@
         let remote: String
         let repository: String?
       }
-      struct Source: Decodable { let options, git, env, expect: Fields }
+      struct Source: Decodable {
+        struct Git: Decodable {
+          let tracked: Bool?
+          let commit, branch, repository: String?
+        }
+        let git: Git
+        let options, env, expect: Fields
+      }
       struct Value: Decodable {
         let text: String?
         init(from decoder: Decoder) throws {
@@ -344,7 +353,10 @@
       #expect(body["repository"] == item.repository, "\(item.remote)")
     }
     for item in cases.sources {
-      let body = try metadata(server, git: item.git, env: item.env)
+      let git = item.git
+      let fields = ["commit": git.commit, "branch": git.branch, "repository": git.repository]
+      let body = try metadata(
+        server, git: fields.compactMapValues { $0 }, tracked: git.tracked ?? true, env: item.env)
       for key in ["commit", "branch", "repository"] where (item.options[key] ?? "").isEmpty {
         #expect(body[key] == item.expect[key], "\(key)")
       }
