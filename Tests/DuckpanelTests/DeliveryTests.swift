@@ -123,7 +123,7 @@ final class Server: @unchecked Sendable {
       }
       var extra = ""
       if echo && status == 401 { extra = "WWW-Authenticate: Basic realm=\"test\"\r\n" }
-      if echo && status == 302 { extra = "Location: /next\r\n" }
+      if (echo || put) && status == 302 { extra = "Location: /next\r\n" }
       let reply = echo ? "answer" : (put ? "" : answer(body))
       c.send(
         content: Data(

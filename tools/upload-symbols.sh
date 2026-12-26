@@ -10,12 +10,12 @@ export LC_ALL=C
 export -n DUCKPANEL_UPLOAD_TOKEN
 exec 2>/dev/null
 warn() { printf 'warning: duckpanel: %s\n' "${1//"$DUCKPANEL_UPLOAD_TOKEN"/[redacted]}"; }
-folder=${1:-$DWARF_DSYM_FOLDER_PATH}
-if [[ -z $folder || ! -d $folder ]]; then
-  echo 'duckpanel: no dSYMs found'
+url=${DUCKPANEL_URL:-https://ingest.duckpanel.io}
+if [[ $url == *'?'* || $url == *'#'* ]]; then
+  warn 'DUCKPANEL_URL must not contain a query or fragment'
   exit 0
 fi
-url=${DUCKPANEL_URL:-https://ingest.duckpanel.io}
+while [[ $url == */ ]]; do url=${url%/}; done
 umask 077
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/duckpanel.XXXXXXXX") || { warn 'cannot create temporary directory'; exit 0; }
 trap 'rm -f "$tmp/auth" "$tmp/files" "$tmp/headers" "$tmp/reply" "$tmp/status"; rmdir "$tmp"' EXIT
@@ -26,27 +26,71 @@ if [[ $DUCKPANEL_UPLOAD_TOKEN == *$'\n'* || $DUCKPANEL_UPLOAD_TOKEN == *$'\r'* ]
 fi
 
 encode() {
-  local i c
+  local i c byte
   for ((i=0; i<${#1}; i++)); do
     c=${1:i:1}
     case $c in
       [a-zA-Z0-9.~_-]) printf '%s' "$c" ;;
-      *) printf '%%%02X' "'$c" ;;
+      # macOS Bash treats bytes above 127 as signed.
+      *) printf -v byte '%d' "'$c"; printf '%%%02X' "$((byte & 255))" ;;
     esac
   done
 }
+
+register_release() {
+  local name=$DUCKPANEL_RELEASE version build status plist=$TARGET_BUILD_DIR/$INFOPLIST_PATH
+  if [[ $CONFIGURATION == [Dd][Ee][Bb][Uu][Gg] ]]; then
+    echo 'duckpanel: debug build; release not registered'
+    return
+  fi
+  if [[ -z $name ]]; then
+    if [[ -n $TARGET_BUILD_DIR && -n $INFOPLIST_PATH ]] && plutil -lint -- "$plist" >/dev/null; then
+      version=$(plutil -extract CFBundleShortVersionString raw -n -o - -- "$plist") || version=
+      build=$(plutil -extract CFBundleVersion raw -n -o - -- "$plist") || build=
+    else
+      version=$MARKETING_VERSION
+      build=$CURRENT_PROJECT_VERSION
+    fi
+    if [[ -z $version ]]; then
+      echo 'duckpanel: no release to register'
+      return
+    fi
+    name=$version${build:+ ($build)}
+  fi
+  if (( $(printf '%s' "$name" | LC_ALL=en_US.UTF-8 wc -m) > 200 )); then
+    warn 'release name exceeds 200 characters'
+    return
+  fi
+  status=$(curl -q -s --max-time "${DUCKPANEL_TEST_TIMEOUT:-10}" -o /dev/null -w '%{http_code}' \
+    -X PUT -H "@$tmp/auth" -H 'Content-Type: application/json' --data '{}' \
+    --path-as-is --url "$url/v1/releases/$(encode "$name")") ||
+    { warn "release registration failed (curl exit $?)"; return; }
+  if [[ $status == 2?? ]]; then
+    name=${name//"$DUCKPANEL_UPLOAD_TOKEN"/[redacted]}
+    printf 'duckpanel: release %s registered\n' "${name//[$'\r\n']/ }"
+  else
+    warn "release registration failed (HTTP $status)"
+  fi
+}
+
+register_release
+folder=${1:-$DWARF_DSYM_FOLDER_PATH}
+if [[ -z $folder || ! -d $folder ]]; then
+  echo 'duckpanel: no dSYMs found'
+  exit 0
+fi
 
 request() {
   local attempt delay codes
   local args=(-q -s --connect-timeout 20 --max-time 600 --header "@$tmp/auth" -D "$tmp/headers" -o "$tmp/reply" -w '%{http_code}')
   for attempt in 1 2; do
     if [[ $1 == GET ]]; then
-      status=$(curl "${args[@]}" "${url%/}/v1/symbols/check?fingerprint=$hash") ||
+      status=$(curl "${args[@]}" "$url/v1/symbols/check?fingerprint=$hash") ||
         { warn "symbol check failed (curl exit $?)"; return 1; }
     else
       gzip -c < "$path" | curl "${args[@]}" -X PUT -H 'Content-Encoding: gzip' \
         -H 'Content-Type: application/octet-stream' -H 'Expect:' --data-binary @- \
-        "${url%/}/v1/symbols?name=$name&fingerprint=$hash" > "$tmp/status"
+        "$url/v1/symbols?name=$name&fingerprint=$hash" > "$tmp/status"
       # With pipefail, $? alone cannot distinguish a gzip failure from a curl failure.
       codes=("${PIPESTATUS[@]}")
       if (( codes[1] )); then

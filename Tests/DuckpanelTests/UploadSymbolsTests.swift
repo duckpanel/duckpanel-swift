@@ -12,11 +12,20 @@
     var putStatus: Int?
     var limited = 0
     var uploads = [Data]()
+    var releases = [Int]()
     var fingerprint = ""
 
     func handle(_ header: String, _ body: Data?) -> (Int, String)? {
       guard header.components(separatedBy: "\r\n").contains("Authorization: Bearer \(token)") else {
         return (401, #"{"reason":"bad token"}"#)
+      }
+      if header.hasPrefix("PUT /v1/releases/") {
+        guard let body else { return nil }
+        #expect(header.hasPrefix("PUT /v1/releases/1.4.0%20%28212%29 "))
+        #expect(header.contains("Content-Type: application/json"))
+        #expect(body == Data("{}".utf8))
+        releases.append(calls.count)
+        return (releases.count == 1 ? 201 : 500, "")
       }
       calls.removeAll { $0.timeIntervalSinceNow < -60 }
       if calls.count >= 30 {
@@ -62,6 +71,7 @@
     let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(
         "tools/upload-symbols.sh")
+    var settings = [String: String]()
     func run(_ exe: URL, _ args: [String], token: String = "") throws -> String {
       let process = Process()
       process.executableURL = exe
@@ -74,6 +84,7 @@
         "NO_PROXY": "*", "DUCKPANEL_UPLOAD_TOKEN": token, "DWARF_DSYM_FOLDER_PATH": root.path,
         "DEVELOPER_DIR": ProcessInfo.processInfo.environment["DEVELOPER_DIR"] ?? "",
       ]
+      process.environment?.merge(settings) { _, new in new }
       let pipe = Pipe()
       process.standardOutput = pipe
       process.standardError = pipe
@@ -87,8 +98,11 @@
     func upload(_ token: String? = nil) throws -> String {
       try run(script, [], token: token ?? fake.token)
     }
+    settings = ["DUCKPANEL_RELEASE": "test"]
     #expect(try upload("") == "duckpanel: no DUCKPANEL_UPLOAD_TOKEN; no symbols uploaded\n")
-    #expect(try upload().split(separator: "\n").count == 1)
+    settings = [:]
+    let skipped = "duckpanel: no release to register\n"
+    #expect(try upload() == skipped + "duckpanel: no dSYMs found\n")
     #expect(server.queue.sync { fake.calls.isEmpty })
     let tool = URL(fileURLWithPath: "/usr/bin/xcrun")
     try "int sample(void){return 42;}".write(
@@ -109,6 +123,26 @@
     #expect(
       NativeStack.report(addresses: [UInt(bitPattern: address)]).modules.first?["debug_id"]
         as? String == uuid)
+    let plist = try PropertyListSerialization.data(
+      fromPropertyList: ["CFBundleShortVersionString": "1.4.0", "CFBundleVersion": "212"],
+      format: .binary, options: 0)
+    try plist.write(to: root.appendingPathComponent("Info.plist"))
+    settings = [
+      "TARGET_BUILD_DIR": root.path, "INFOPLIST_PATH": "Info.plist", "MARKETING_VERSION": "wrong",
+    ]
+    #expect(try upload() == "duckpanel: release 1.4.0 (212) registered\nduckpanel: uploaded\n")
+    server.queue.sync { fake.state = nil }
+    let failed = try upload()
+    #expect(failed.hasPrefix("warning: duckpanel:"))
+    #expect(failed.contains("500)\nduckpanel: uploaded\n"))
+    server.queue.sync {
+      #expect(fake.releases == [0, 2])
+      #expect(fake.uploads == [bytes, bytes])
+      fake.calls = []
+      fake.uploads = []
+      fake.state = nil
+    }
+    settings = [:]
     #expect(try upload().contains("uploaded"))
     #expect(try upload().contains("already there (pending)"))
     server.queue.sync {
@@ -121,7 +155,7 @@
       fake.state = nil
       fake.calls = Array(repeating: Date(), count: 29)
     }
-    #expect(try upload() == "warning: duckpanel: slow down\n")
+    #expect(try upload() == skipped + "warning: duckpanel: slow down\n")
     #expect(server.queue.sync { fake.limited == 2 })
     func stub(_ name: String, _ source: String) throws {
       let url = root.appendingPathComponent(name)
@@ -140,12 +174,12 @@
       fi
       echo 404
       """)
-    #expect(try upload() == "warning: duckpanel: symbol check failed (curl exit 28)\n")
+    #expect(try upload() == skipped + "warning: duckpanel: symbol check failed (curl exit 28)\n")
     try stub("put", "")
-    #expect(try upload() == "warning: duckpanel: symbol upload failed (curl exit 28)\n")
+    #expect(try upload() == skipped + "warning: duckpanel: symbol upload failed (curl exit 28)\n")
     try stub("gzip", "exit 7")
     try stub("curl", "cat >/dev/null; echo 404")
-    #expect(try upload() == "warning: duckpanel: symbol upload failed (gzip exit 7)\n")
+    #expect(try upload() == skipped + "warning: duckpanel: symbol upload failed (gzip exit 7)\n")
     try fm.removeItem(at: root.appendingPathComponent("gzip"))
     for delay in ["999", "invalid"] {
       try stub(
@@ -155,14 +189,14 @@
         echo "Retry-After: \(delay)" > "$2"
         echo 429
         """)
-      #expect(try upload() == "sleep 60\nwarning: duckpanel: HTTP 429\n")
+      #expect(try upload() == skipped + "sleep 60\nwarning: duckpanel: HTTP 429\n")
     }
     try fm.removeItem(at: root.appendingPathComponent("curl"))
     server.queue.sync {
       fake.calls = []
       fake.putStatus = 200
     }
-    #expect(try upload() == "duckpanel: uploaded\n")
+    #expect(try upload() == skipped + "duckpanel: uploaded\n")
     try fm.copyItem(
       at: root.appendingPathComponent("Test App.dSYM"),
       to: root.appendingPathComponent("Other.dSYM"))
@@ -171,20 +205,20 @@
       fake.putStatus = 413
       fake.calls = []
     }
-    #expect(try upload() == String(repeating: "warning: duckpanel: HTTP 413\n", count: 2))
+    #expect(try upload() == skipped + String(repeating: "warning: duckpanel: HTTP 413\n", count: 2))
     #expect(server.queue.sync { fake.calls.count == 4 })
     server.queue.sync {
       fake.putStatus = 409
       fake.calls = []
     }
-    #expect(try upload() == "warning: duckpanel: HTTP 409\n")
+    #expect(try upload() == skipped + "warning: duckpanel: HTTP 409\n")
     #expect(server.queue.sync { fake.calls.count == 2 })
     server.queue.sync {
       fake.putStatus = 503
       fake.calls = []
     }
-    #expect(try upload("invalid") == "warning: duckpanel: bad token\n")
-    #expect(try upload() == "warning: duckpanel: worker missing\n")
+    #expect(try upload("invalid") == skipped + "warning: duckpanel: bad token\n")
+    #expect(try upload() == skipped + "warning: duckpanel: worker missing\n")
     #expect(server.queue.sync { fake.calls.count == 2 })
     let file = try FileHandle(forWritingTo: dwarf)
     defer { try? file.close() }
