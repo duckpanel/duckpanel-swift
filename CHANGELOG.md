@@ -56,3 +56,5 @@ duckpanel contract 1.2.
 - Observe taps on iOS for rage clicks and allow UIKit and SwiftUI views to opt out.
 - Detect rage clicks and send `$frustration` events unless disabled.
   Apps on macOS, tvOS, watchOS and visionOS do not send rage clicks yet.
+- Register the build's release, with its commit, branch and repository, from
+  the Xcode Run Script phase of `tools/upload-symbols.sh`.

@@ -330,12 +330,40 @@ setting. Never commit it. Set `DUCKPANEL_URL` for a self-hosted service.
 With user script sandboxing enabled, add `$(DWARF_DSYM_FOLDER_PATH)` as an
 input folder or disable sandboxing for the phase.
 
-The script checks each symbol file and uploads missing files. Without a
-token or dSYMs it skips the upload. Failures produce build warnings.
+The script checks each symbol file and uploads missing files. The same Run
+Script phase also [registers the release](#releases), even without dSYMs.
+Without a token it sends nothing. Failures produce build warnings.
 For a manual upload with Node, the JS CLI command is
 `duckpanel symbols upload <path…> [--url U] [--wait [--timeout S]]`.
 For Apple libraries, expect names supplied by the device or a library
 name and address.
+
+## Releases
+
+With `DUCKPANEL_UPLOAD_TOKEN` set, the phase registers each build unless its
+configuration is named `Debug` (in any letter case). It reads the built app's
+`Info.plist` and uses `<version> (<build>)`, the SDK's default `$release`.
+Without a build number it registers the version alone. Nothing is written
+into the app.
+
+If you set `options.release` or `options.appVersion`, set `DUCKPANEL_RELEASE`
+in the phase to match the full release name the app sends. Outside Xcode,
+you need `DUCKPANEL_RELEASE` unless you supply the Xcode version settings
+or the path to the built plist. Names over 200 characters are skipped.
+
+With user script sandboxing enabled, add `$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)`
+as an input file. If the script can't read it, it uses `MARKETING_VERSION`
+and `CURRENT_PROJECT_VERSION`. The script includes the commit, branch and
+repository when available from `git` or CI environment variables. Sandboxing
+blocks `git` from reading the checkout, so only CI can supply these details
+unless you disable sandboxing for the phase. The script strips user names,
+passwords and query tokens from repository addresses.
+
+Use an absolute `http` or `https` address without a query or fragment for
+`DUCKPANEL_URL`. Otherwise the script warns once and sends nothing.
+The registration request runs once with a 10-second timeout and no retry.
+A failure gives one warning and never fails the build. The script never
+prints the upload token.
 
 ## Screenshots and logs
 
