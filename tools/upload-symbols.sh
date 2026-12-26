@@ -11,6 +11,10 @@ export -n DUCKPANEL_UPLOAD_TOKEN
 exec 2>/dev/null
 warn() { printf 'warning: duckpanel: %s\n' "${1//"$DUCKPANEL_UPLOAD_TOKEN"/[redacted]}"; }
 url=${DUCKPANEL_URL:-https://ingest.duckpanel.io}
+if ! [[ $url =~ ^[Hh][Tt][Tt][Pp][Ss]?://[^/] ]]; then
+  warn 'DUCKPANEL_URL must be an absolute HTTP or HTTPS URL'
+  exit 0
+fi
 if [[ $url == *'?'* || $url == *'#'* ]]; then
   warn 'DUCKPANEL_URL must not contain a query or fragment'
   exit 0

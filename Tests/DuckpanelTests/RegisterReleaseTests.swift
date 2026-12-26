@@ -110,6 +110,46 @@
     }
   }
 
+  @Test(.enabled(if: casesFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false))
+  func registerReleaseAddressCases() throws {
+    struct Cases: Decodable {
+      struct Address: Decodable {
+        let address: String
+        let base: String?
+      }
+      let addresses: [Address]
+    }
+    let cases = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: #require(casesFile)))
+    let server = try Server()
+    defer { server.stop() }
+    let root = server.directory
+    let fm = FileManager.default
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    let curl = root.appendingPathComponent("curl")
+    try "#!/bin/bash\nprintf '%s\\n' \"$@\" >> \"$LOG\"\nprintf 200\n".write(
+      to: curl, atomically: true, encoding: .utf8)
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: curl.path)
+    try #require(fm.isExecutableFile(atPath: curl.path))
+    // An empty variable selects the hosted default.
+    for item in cases.addresses where !item.address.isEmpty {
+      let log = root.appendingPathComponent(UUID().uuidString)
+      let result = try register(
+        [
+          "PATH": root.path + ":/usr/bin:/bin", "LOG": log.path,
+          "DUCKPANEL_URL": item.address, "DUCKPANEL_RELEASE": "app",
+        ], shared: server)
+      if let base = item.base {
+        let args = try String(contentsOf: log, encoding: .utf8)
+        #expect(args.hasSuffix("\n--url\n\(base)/v1/releases/app\n"))
+        #expect(result.output.contains("release app registered"))
+      } else {
+        #expect(!fm.fileExists(atPath: log.path), "\(item.address)")
+        #expect(result.output.hasPrefix("warning: duckpanel:"))
+        #expect(result.output.components(separatedBy: "\n").count == 2)
+      }
+    }
+  }
+
   private typealias Fields = [String: String]
 
   private func metadata(_ server: Server, git: Fields?, env: Fields = [:]) throws -> Fields {
