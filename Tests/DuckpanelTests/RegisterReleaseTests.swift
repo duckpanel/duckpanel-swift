@@ -3,7 +3,8 @@
   import Testing
 
   private func register(
-    _ settings: [String: String], status: Int = 200, suffix: String = "", shared: Server? = nil
+    _ settings: [String: String], status: Int = 200, suffix: String = "", shared: Server? = nil,
+    profile: String? = nil
   ) throws -> (output: String, paths: [String]) {
     let server = try shared ?? Server(uploadStatuses: [status])
     defer { if shared == nil { server.stop() } }
@@ -18,6 +19,10 @@
       "-c", #"IFS= read -r -d '' DUCKPANEL_RELEASE; export DUCKPANEL_RELEASE; exec "$0""#,
       script.path,
     ]
+    if let profile {
+      process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+      process.arguments = ["-p", profile, "/bin/bash"] + (process.arguments ?? [])
+    }
     let input = Pipe()
     process.standardInput = input
     process.environment = [
@@ -152,6 +157,107 @@
 
   private typealias Fields = [String: String]
 
+  private let sandboxAvailable: Bool = {
+    let probe = Process()
+    probe.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+    probe.arguments = ["-p", "(version 1)(allow default)", "/usr/bin/true"]
+    guard (try? probe.run()) != nil else { return false }
+    probe.waitUntilExit()
+    return probe.terminationStatus == 0
+  }()
+
+  @Test(.enabled(if: sandboxAvailable, "sandbox-exec cannot apply a profile"))
+  func registerReleaseSandbox() throws {
+    try checkCheckout(sandboxed: true)
+  }
+
+  @Test func registerReleaseTrackedFolder() throws {
+    try checkCheckout(sandboxed: false)
+  }
+
+  private func checkCheckout(sandboxed: Bool) throws {
+    let server = try Server()
+    defer { server.stop() }
+    let outer = server.directory.appendingPathComponent("outer")
+    let project = outer.appendingPathComponent("project")
+    let sub = outer.appendingPathComponent("sub")
+    try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    let loose = outer.appendingPathComponent("loose")
+    try FileManager.default.createDirectory(at: loose, withIntermediateDirectories: true)
+    for folder in [sub, loose] {
+      try Data().write(to: folder.appendingPathComponent("file"))
+    }
+    let environment = ["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
+
+    func checkout(_ directory: URL, _ name: String) throws -> String {
+      func git(_ arguments: String...) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.environment = environment
+        process.arguments =
+          ["-C", directory.path, "-c", "user.name=test", "-c", "user.email=test@example.com"]
+          + arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
+      }
+      _ = try git("init", "-q", "-b", name)
+      if directory == outer { _ = try git("add", "sub") }
+      _ = try git("commit", "--allow-empty", "-m", name)
+      _ = try git("remote", "add", "origin", "git@github.com:acme/\(name).git")
+      return try git("rev-parse", "HEAD")
+    }
+
+    let outerCommit = try checkout(outer, "outer")
+    let appCommit = try checkout(project, "app")
+    let path = try #require(realpath(project.path, nil))
+    defer { free(path) }
+    let root = String(cString: path)
+    let profile = """
+      (version 1)(allow default)
+      (deny file-read* file-write* (subpath "\(root)"))
+      (allow file-read* (literal "\(root)"))
+      """
+
+    func body(_ source: String, profile: String? = nil, sha: String? = nil) throws -> Fields {
+      var settings = environment
+      settings["SRCROOT"] = source
+      settings["DUCKPANEL_RELEASE"] = "app"
+      settings["GITHUB_SHA"] = sha
+      let trace = outer.appendingPathComponent(UUID().uuidString)
+      settings["GIT_TRACE2_EVENT"] = trace.path
+      let before = server.puts.count
+      let result = try register(settings, shared: server, profile: profile)
+      try #require(server.puts.count == before + 1, "\(result.output)")
+      // Some Git versions stop at an inaccessible .git instead of searching the parent.
+      #expect(FileManager.default.fileExists(atPath: trace.path) == (profile == nil))
+      #expect(result.paths.last == "/v1/releases/app")
+      return try JSONDecoder().decode(Fields.self, from: server.puts[before].body)
+    }
+
+    let sha = String(repeating: "a", count: 40)
+    if sandboxed {
+      #expect(try body(root, profile: profile) == [:])
+      #expect(try body(root, profile: profile, sha: sha) == ["commit": sha])
+    } else {
+      #expect(
+        try body(root)
+          == ["commit": appCommit, "branch": "app", "repository": "https://github.com/acme/app"])
+      #expect(
+        try body(sub.path)
+          == [
+            "commit": outerCommit, "branch": "outer", "repository": "https://github.com/acme/outer",
+          ])
+      #expect(try body(loose.path) == [:])
+      #expect(try body(loose.path, sha: sha) == ["commit": sha])
+    }
+  }
+
   private func metadata(_ server: Server, git: Fields?, env: Fields = [:]) throws -> Fields {
     let root = server.directory
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -161,6 +267,7 @@
       cd "$2" || exit 1
       shift 2
       case "$*" in
+        'rev-parse HEAD:./') exit 0 ;;
         'rev-parse HEAD') cat commit ;;
         'branch --show-current') cat branch ;;
         'remote get-url origin') cat repository ;;

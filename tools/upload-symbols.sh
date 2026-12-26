@@ -77,9 +77,15 @@ clean_repository() {
 release_body() {
   local commit branch repository key value json
   local hash='^([[:xdigit:]]{40}|[[:xdigit:]]{64})$'
-  commit=$(git -C "${SRCROOT:-.}" rev-parse HEAD) || commit=
-  branch=$(git -C "${SRCROOT:-.}" branch --show-current) || branch=
-  repository=$(git -C "${SRCROOT:-.}" remote get-url origin) || repository=
+  local root=${SRCROOT:-.}
+  # Xcode can allow listing the project folder but hide its checkout from git.
+  if [[ ! -e $root/.git ]] && ls -1a "$root" | grep -Fx .git >/dev/null; then
+    :
+  elif git -C "$root" rev-parse HEAD:./ >/dev/null; then
+    commit=$(git -C "$root" rev-parse HEAD) || commit=
+    branch=$(git -C "$root" branch --show-current) || branch=
+    repository=$(git -C "$root" remote get-url origin) || repository=
+  fi
   if ! [[ $commit =~ $hash ]]; then
     commit=$(first_value GITHUB_SHA CI_COMMIT_SHA VERCEL_GIT_COMMIT_SHA CF_PAGES_COMMIT_SHA \
       BITBUCKET_COMMIT CIRCLE_SHA1 BUILDKITE_COMMIT BITRISE_GIT_COMMIT EAS_BUILD_GIT_COMMIT_HASH)

@@ -354,8 +354,10 @@ or the path to the built plist. Names over 200 characters are skipped.
 With user script sandboxing enabled, add `$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)`
 as an input file. If the script can't read it, it uses `MARKETING_VERSION`
 and `CURRENT_PROJECT_VERSION`. The script includes the commit, branch and
-repository when available from `git` or CI environment variables. Sandboxing
-blocks `git` from reading the checkout, so only CI can supply these details
+repository when available from `git` or CI environment variables. The script uses
+`git` only when the repository tracks the project folder. If the repository
+is in the project folder itself, sandboxing prevents the script from reading
+it. The script skips `git` there and relies on CI variables for these details
 unless you disable sandboxing for the phase. The script strips user names,
 passwords and query tokens from repository addresses.
 
