@@ -327,8 +327,10 @@ Add a Run Script phase after dSYM generation in your app target.
 
 Supply `DUCKPANEL_UPLOAD_TOKEN` through the environment or a private build
 setting. Never commit it. Set `DUCKPANEL_URL` for a self-hosted service.
-With user script sandboxing enabled, add `$(DWARF_DSYM_FOLDER_PATH)` as an
-input folder or disable sandboxing for the phase.
+To upload symbols, disable User Script Sandboxing for the phase in the
+target's build settings (`ENABLE_USER_SCRIPT_SANDBOXING = NO`). With
+sandboxing enabled, the script warns and uploads no symbols. It still
+registers the release.
 
 The script checks each symbol file and uploads missing files. The same Run
 Script phase also [registers the release](#releases), even without dSYMs.
