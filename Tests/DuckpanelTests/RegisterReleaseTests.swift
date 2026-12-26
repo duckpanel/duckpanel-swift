@@ -46,113 +46,8 @@
     return (output, server.puts.map { String($0.header.split(separator: " ")[1]) })
   }
 
-  @Test func registerRelease() throws {
-    let release = ["DUCKPANEL_RELEASE": "secret-token"]
-    let success = try register(release, status: 204, suffix: "/base///")
-    #expect(success.paths == ["/base/v1/releases/secret-token"])
-    #expect(success.output.contains("release [redacted] registered"))
-    let fallback = try register([
-      "MARKETING_VERSION": "2", "CURRENT_PROJECT_VERSION": "3",
-      "TARGET_BUILD_DIR": "missing", "INFOPLIST_PATH": "Info.plist",
-    ])
-    #expect(fallback.paths == ["/v1/releases/2%20%283%29"])
-    #expect(try register(["MARKETING_VERSION": "2"]).paths == ["/v1/releases/2"])
-    for configuration in ["Debug", "debug", "DeBuG"] {
-      let result = try register(["DUCKPANEL_RELEASE": "app", "CONFIGURATION": configuration])
-      #expect(result.paths.isEmpty)
-      #expect(
-        result.output
-          == "duckpanel: debug build; release not registered\nduckpanel: no dSYMs found\n")
-    }
-    for suffix in ["?query", "#fragment"] {
-      let result = try register(release, suffix: suffix)
-      #expect(result.paths.isEmpty)
-      #expect(result.output.hasPrefix("warning: duckpanel:"))
-      #expect(result.output.split(separator: "\n").count == 1)
-    }
-    for status in [401, 429, 500, 302] {
-      let result = try register(release, status: status)
-      #expect(result.paths == ["/v1/releases/secret-token"])
-      #expect(result.output.hasPrefix("warning: duckpanel:"))
-      #expect(result.output.contains("\(status)"))
-      #expect(result.output.split(separator: "\n").count == 2)
-    }
-    let timeout = try register(
-      ["DUCKPANEL_RELEASE": "app", "DUCKPANEL_TEST_TIMEOUT": "0.3"], status: 0)
-    #expect(timeout.paths == ["/v1/releases/app"])
-    #expect(timeout.output.contains("curl exit 28"))
-  }
-
   private let casesFile = ProcessInfo.processInfo.environment["DUCKPANEL_CONTRACT"].map {
     URL(fileURLWithPath: $0).appendingPathComponent("fixtures/release-cases.json")
-  }
-
-  @Test(.enabled(if: casesFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false))
-  func registerReleaseCases() throws {
-    struct Cases: Decodable {
-      struct Path: Decodable { let release, path: String }
-      struct Name: Decodable {
-        let length: Int
-        let character: String?
-        let registered: Bool
-      }
-      let paths: [Path]
-      let names: [Name]
-    }
-    let cases = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: #require(casesFile)))
-    for item in cases.paths {
-      let result = try register(["DUCKPANEL_RELEASE": item.release])
-      #expect(result.paths == [item.path], "\(result.output)")
-    }
-    for item in cases.names {
-      let name = String(repeating: item.character ?? "a", count: item.length)
-      let result = try register(["DUCKPANEL_RELEASE": name])
-      #expect(
-        result.paths.count == (item.registered ? 1 : 0), "\(item.character ?? "a") \(result.output)"
-      )
-      #expect(result.output.hasPrefix("warning: duckpanel:") == (item.length > 200))
-      #expect(result.output.split(separator: "\n").count == 2)
-    }
-  }
-
-  @Test(.enabled(if: casesFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false))
-  func registerReleaseAddressCases() throws {
-    struct Cases: Decodable {
-      struct Address: Decodable {
-        let address: String
-        let base: String?
-      }
-      let addresses: [Address]
-    }
-    let cases = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: #require(casesFile)))
-    let server = try Server()
-    defer { server.stop() }
-    let root = server.directory
-    let fm = FileManager.default
-    try fm.createDirectory(at: root, withIntermediateDirectories: true)
-    let curl = root.appendingPathComponent("curl")
-    try "#!/bin/bash\nprintf '%s\\n' \"$@\" >> \"$LOG\"\nprintf 200\n".write(
-      to: curl, atomically: true, encoding: .utf8)
-    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: curl.path)
-    try #require(fm.isExecutableFile(atPath: curl.path))
-    // An empty variable selects the hosted default.
-    for item in cases.addresses where !item.address.isEmpty {
-      let log = root.appendingPathComponent(UUID().uuidString)
-      let result = try register(
-        [
-          "PATH": root.path + ":/usr/bin:/bin", "LOG": log.path,
-          "DUCKPANEL_URL": item.address, "DUCKPANEL_RELEASE": "app",
-        ], shared: server)
-      if let base = item.base {
-        let args = try String(contentsOf: log, encoding: .utf8)
-        #expect(args.hasSuffix("\n--url\n\(base)/v1/releases/app\n"))
-        #expect(result.output.contains("release app registered"))
-      } else {
-        #expect(!fm.fileExists(atPath: log.path), "\(item.address)")
-        #expect(result.output.hasPrefix("warning: duckpanel:"))
-        #expect(result.output.components(separatedBy: "\n").count == 2)
-      }
-    }
   }
 
   private typealias Fields = [String: String]
@@ -165,15 +60,6 @@
     probe.waitUntilExit()
     return probe.terminationStatus == 0
   }()
-
-  @Test(.enabled(if: sandboxAvailable, "sandbox-exec cannot apply a profile"))
-  func registerReleaseSandbox() throws {
-    try checkCheckout(sandboxed: true)
-  }
-
-  @Test func registerReleaseTrackedFolder() throws {
-    try checkCheckout(sandboxed: false)
-  }
 
   private func checkCheckout(sandboxed: Bool) throws {
     let server = try Server()
@@ -301,69 +187,187 @@
     return fields
   }
 
-  @Test func registerReleaseMetadata() throws {
-    let server = try Server()
-    defer { server.stop() }
-    #expect(try metadata(server, git: nil) == [:])
-    #expect(try metadata(server, git: ["commit": "", "branch": "", "repository": ""]) == [:])
-    let branch = ["branch": "\"\\" + String(repeating: "é", count: 498)]
-    #expect(try metadata(server, git: branch) == branch)
-  }
+  @Suite(.serialized)
+  struct RegisterReleaseTests {
+    @Test func registerRelease() throws {
+      let release = ["DUCKPANEL_RELEASE": "secret-token"]
+      let success = try register(release, status: 204, suffix: "/base///")
+      #expect(success.paths == ["/base/v1/releases/secret-token"])
+      #expect(success.output.contains("release [redacted] registered"))
+      let fallback = try register([
+        "MARKETING_VERSION": "2", "CURRENT_PROJECT_VERSION": "3",
+        "TARGET_BUILD_DIR": "missing", "INFOPLIST_PATH": "Info.plist",
+      ])
+      #expect(fallback.paths == ["/v1/releases/2%20%283%29"])
+      #expect(try register(["MARKETING_VERSION": "2"]).paths == ["/v1/releases/2"])
+      for configuration in ["Debug", "debug", "DeBuG"] {
+        let result = try register(["DUCKPANEL_RELEASE": "app", "CONFIGURATION": configuration])
+        #expect(result.paths.isEmpty)
+        #expect(
+          result.output
+            == "duckpanel: debug build; release not registered\nduckpanel: no dSYMs found\n")
+      }
+      for suffix in ["?query", "#fragment"] {
+        let result = try register(release, suffix: suffix)
+        #expect(result.paths.isEmpty)
+        #expect(result.output.hasPrefix("warning: duckpanel:"))
+        #expect(result.output.split(separator: "\n").count == 1)
+      }
+      for status in [401, 429, 500, 302] {
+        let result = try register(release, status: status)
+        #expect(result.paths == ["/v1/releases/secret-token"])
+        #expect(result.output.hasPrefix("warning: duckpanel:"))
+        #expect(result.output.contains("\(status)"))
+        #expect(result.output.split(separator: "\n").count == 2)
+      }
+      let timeout = try register(
+        ["DUCKPANEL_RELEASE": "app", "DUCKPANEL_TEST_TIMEOUT": "0.3"], status: 0)
+      #expect(timeout.paths == ["/v1/releases/app"])
+      #expect(timeout.output.contains("curl exit 28"))
+    }
 
-  @Test(.enabled(if: casesFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false))
-  func registerReleaseMetadataCases() throws {
-    struct Cases: Decodable {
-      struct Remote: Decodable {
-        let remote: String
-        let repository: String?
-      }
-      struct Source: Decodable {
-        struct Git: Decodable {
-          let tracked: Bool?
-          let commit, branch, repository: String?
+    @Test(.enabled(if: casesFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false))
+    func registerReleaseCases() throws {
+      struct Cases: Decodable {
+        struct Path: Decodable { let release, path: String }
+        struct Name: Decodable {
+          let length: Int
+          let character: String?
+          let registered: Bool
         }
-        let git: Git
-        let options, env, expect: Fields
+        let paths: [Path]
+        let names: [Name]
       }
-      struct Value: Decodable {
-        let text: String?
-        init(from decoder: Decoder) throws {
-          struct Repetition: Decodable {
-            let `repeat`: String
-            let times: Int
-          }
-          let value = try decoder.singleValueContainer()
-          if let repeated = try? value.decode(Repetition.self) {
-            text = String(repeating: repeated.repeat, count: repeated.times)
-          } else {
-            text = try? value.decode(String.self)
-          }
+      let cases = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: #require(casesFile)))
+      for item in cases.paths {
+        let result = try register(["DUCKPANEL_RELEASE": item.release])
+        #expect(result.paths == [item.path], "\(result.output)")
+      }
+      for item in cases.names {
+        let name = String(repeating: item.character ?? "a", count: item.length)
+        let result = try register(["DUCKPANEL_RELEASE": name])
+        #expect(
+          result.paths.count == (item.registered ? 1 : 0),
+          "\(item.character ?? "a") \(result.output)"
+        )
+        #expect(result.output.hasPrefix("warning: duckpanel:") == (item.length > 200))
+        #expect(result.output.split(separator: "\n").count == 2)
+      }
+    }
+
+    @Test(.enabled(if: casesFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false))
+    func registerReleaseAddressCases() throws {
+      struct Cases: Decodable {
+        struct Address: Decodable {
+          let address: String
+          let base: String?
+        }
+        let addresses: [Address]
+      }
+      let cases = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: #require(casesFile)))
+      let server = try Server()
+      defer { server.stop() }
+      let root = server.directory
+      let fm = FileManager.default
+      try fm.createDirectory(at: root, withIntermediateDirectories: true)
+      let curl = root.appendingPathComponent("curl")
+      try "#!/bin/bash\nprintf '%s\\n' \"$@\" >> \"$LOG\"\nprintf 200\n".write(
+        to: curl, atomically: true, encoding: .utf8)
+      try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: curl.path)
+      try #require(fm.isExecutableFile(atPath: curl.path))
+      // An empty variable selects the hosted default.
+      for item in cases.addresses where !item.address.isEmpty {
+        let log = root.appendingPathComponent(UUID().uuidString)
+        let result = try register(
+          [
+            "PATH": root.path + ":/usr/bin:/bin", "LOG": log.path,
+            "DUCKPANEL_URL": item.address, "DUCKPANEL_RELEASE": "app",
+          ], shared: server)
+        if let base = item.base {
+          let args = try String(contentsOf: log, encoding: .utf8)
+          #expect(args.hasSuffix("\n--url\n\(base)/v1/releases/app\n"))
+          #expect(result.output.contains("release app registered"))
+        } else {
+          #expect(!fm.fileExists(atPath: log.path), "\(item.address)")
+          #expect(result.output.hasPrefix("warning: duckpanel:"))
+          #expect(result.output.components(separatedBy: "\n").count == 2)
         }
       }
-      struct Body: Decodable { let values, body: [String: Value] }
-      let repositories: [Remote]
-      let sources: [Source]
-      let bodies: [Body]
     }
-    let cases = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: #require(casesFile)))
-    let server = try Server()
-    defer { server.stop() }
-    for item in cases.repositories {
-      let body = try metadata(server, git: ["repository": item.remote])
-      #expect(body["repository"] == item.repository, "\(item.remote)")
+
+    @Test(.enabled(if: sandboxAvailable, "sandbox-exec cannot apply a profile"))
+    func registerReleaseSandbox() throws {
+      try checkCheckout(sandboxed: true)
     }
-    for item in cases.sources {
-      let git = item.git
-      let fields = ["commit": git.commit, "branch": git.branch, "repository": git.repository]
-      let body = try metadata(
-        server, git: fields.compactMapValues { $0 }, tracked: git.tracked ?? true, env: item.env)
-      for key in ["commit", "branch", "repository"] where (item.options[key] ?? "").isEmpty {
-        #expect(body[key] == item.expect[key], "\(key)")
+
+    @Test func registerReleaseTrackedFolder() throws {
+      try checkCheckout(sandboxed: false)
+    }
+
+    @Test func registerReleaseMetadata() throws {
+      let server = try Server()
+      defer { server.stop() }
+      #expect(try metadata(server, git: nil) == [:])
+      #expect(try metadata(server, git: ["commit": "", "branch": "", "repository": ""]) == [:])
+      let branch = ["branch": "\"\\" + String(repeating: "é", count: 498)]
+      #expect(try metadata(server, git: branch) == branch)
+    }
+
+    @Test(.enabled(if: casesFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false))
+    func registerReleaseMetadataCases() throws {
+      struct Cases: Decodable {
+        struct Remote: Decodable {
+          let remote: String
+          let repository: String?
+        }
+        struct Source: Decodable {
+          struct Git: Decodable {
+            let tracked: Bool?
+            let commit, branch, repository: String?
+          }
+          let git: Git
+          let options, env, expect: Fields
+        }
+        struct Value: Decodable {
+          let text: String?
+          init(from decoder: Decoder) throws {
+            struct Repetition: Decodable {
+              let `repeat`: String
+              let times: Int
+            }
+            let value = try decoder.singleValueContainer()
+            if let repeated = try? value.decode(Repetition.self) {
+              text = String(repeating: repeated.repeat, count: repeated.times)
+            } else {
+              text = try? value.decode(String.self)
+            }
+          }
+        }
+        struct Body: Decodable { let values, body: [String: Value] }
+        let repositories: [Remote]
+        let sources: [Source]
+        let bodies: [Body]
       }
-    }
-    for item in cases.bodies {
-      let body = try metadata(server, git: item.values.compactMapValues(\.text))
-      #expect(body == item.body.compactMapValues(\.text).filter { $0.key != "update_id" })
+      let cases = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: #require(casesFile)))
+      let server = try Server()
+      defer { server.stop() }
+      for item in cases.repositories {
+        let body = try metadata(server, git: ["repository": item.remote])
+        #expect(body["repository"] == item.repository, "\(item.remote)")
+      }
+      for item in cases.sources {
+        let git = item.git
+        let fields = ["commit": git.commit, "branch": git.branch, "repository": git.repository]
+        let body = try metadata(
+          server, git: fields.compactMapValues { $0 }, tracked: git.tracked ?? true, env: item.env)
+        for key in ["commit", "branch", "repository"] where (item.options[key] ?? "").isEmpty {
+          #expect(body[key] == item.expect[key], "\(key)")
+        }
+      }
+      for item in cases.bodies {
+        let body = try metadata(server, git: item.values.compactMapValues(\.text))
+        #expect(body == item.body.compactMapValues(\.text).filter { $0.key != "update_id" })
+      }
     }
   }
 #endif
