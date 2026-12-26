@@ -18,7 +18,7 @@ fi
 while [[ $url == */ ]]; do url=${url%/}; done
 umask 077
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/duckpanel.XXXXXXXX") || { warn 'cannot create temporary directory'; exit 0; }
-trap 'rm -f "$tmp/auth" "$tmp/files" "$tmp/headers" "$tmp/reply" "$tmp/status"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/release" "$tmp/auth" "$tmp/files" "$tmp/headers" "$tmp/reply" "$tmp/status"; rmdir "$tmp"' EXIT
 if [[ $DUCKPANEL_UPLOAD_TOKEN == *$'\n'* || $DUCKPANEL_UPLOAD_TOKEN == *$'\r'* ]] ||
    ! printf 'Authorization: Bearer %s\n' "$DUCKPANEL_UPLOAD_TOKEN" > "$tmp/auth"; then
   warn 'cannot prepare authorization header'
@@ -35,6 +35,74 @@ encode() {
       *) printf -v byte '%d' "'$c"; printf '%%%02X' "$((byte & 255))" ;;
     esac
   done
+}
+
+first_value() {
+  local key
+  for key in "$@"; do
+    if [[ -n ${!key} ]]; then printf '%s' "${!key}"; return; fi
+  done
+}
+
+clean_repository() {
+  local remote=${1%%[?#]*} scheme=https host path
+  local scp='^[^/@:[:space:]]+@([^/@:[:space:]]+):(.+)$'
+  local address='^(https?|ssh|git)://([^/]+)/(.+)$'
+  local authority='^(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9._-]+)(:[0-9]+)?$'
+  if [[ $remote =~ $address ]]; then
+    scheme=${BASH_REMATCH[1]}
+    host=${BASH_REMATCH[2]##*@}
+    path=${BASH_REMATCH[3]}
+    [[ $host =~ $authority ]] || return
+    if [[ $scheme == ssh || $scheme == git ]]; then
+      scheme=https
+      host=${BASH_REMATCH[1]}
+    fi
+  elif [[ $remote =~ $scp ]]; then
+    host=${BASH_REMATCH[1]}
+    path=${BASH_REMATCH[2]}
+    [[ $host =~ $authority ]] || return
+  else
+    return
+  fi
+  while [[ $path == */ ]]; do path=${path%/}; done
+  path=${path%.git}
+  [[ -n $path ]] && printf '%s://%s/%s' "$scheme" "$host" "$path"
+}
+
+release_body() {
+  local commit branch repository key value json
+  local hash='^([[:xdigit:]]{40}|[[:xdigit:]]{64})$'
+  commit=$(git -C "${SRCROOT:-.}" rev-parse HEAD) || commit=
+  branch=$(git -C "${SRCROOT:-.}" branch --show-current) || branch=
+  repository=$(git -C "${SRCROOT:-.}" remote get-url origin) || repository=
+  if ! [[ $commit =~ $hash ]]; then
+    commit=$(first_value GITHUB_SHA CI_COMMIT_SHA VERCEL_GIT_COMMIT_SHA CF_PAGES_COMMIT_SHA \
+      BITBUCKET_COMMIT CIRCLE_SHA1 BUILDKITE_COMMIT BITRISE_GIT_COMMIT EAS_BUILD_GIT_COMMIT_HASH)
+  fi
+  [[ $commit =~ $hash ]] || commit=
+  commit=$(printf '%s' "$commit" | tr A-F a-f)
+  if [[ -z $branch ]]; then
+    branch=$(first_value GITHUB_HEAD_REF CI_MERGE_REQUEST_SOURCE_BRANCH_NAME CI_COMMIT_BRANCH \
+      VERCEL_GIT_COMMIT_REF CF_PAGES_BRANCH BITBUCKET_BRANCH CIRCLE_BRANCH BITRISE_GIT_BRANCH)
+  fi
+  if [[ -z $repository ]]; then
+    if [[ -n $GITHUB_SERVER_URL && -n $GITHUB_REPOSITORY ]]; then
+      repository=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY
+    else
+      repository=$CI_PROJECT_URL
+    fi
+  fi
+  repository=$(clean_repository "$repository")
+  plutil -create binary1 "$tmp/release" >/dev/null || { printf '{}'; return; }
+  for key in commit branch repository; do
+    value=${!key}
+    [[ -n $value ]] || continue
+    (( $(printf '%s' "$value" | LC_ALL=en_US.UTF-8 wc -m) <= 500 )) || continue
+    plutil -insert "$key" -string "$value" "$tmp/release" >/dev/null
+  done
+  json=$(plutil -convert json -o - "$tmp/release") || json='{}'
+  printf '%s' "$json"
 }
 
 register_release() {
@@ -62,7 +130,7 @@ register_release() {
     return
   fi
   status=$(curl -q -s --max-time "${DUCKPANEL_TEST_TIMEOUT:-10}" -o /dev/null -w '%{http_code}' \
-    -X PUT -H "@$tmp/auth" -H 'Content-Type: application/json' --data '{}' \
+    -X PUT -H "@$tmp/auth" -H 'Content-Type: application/json' --data "$(release_body)" \
     --path-as-is --url "$url/v1/releases/$(encode "$name")") ||
     { warn "release registration failed (curl exit $?)"; return; }
   if [[ $status == 2?? ]]; then

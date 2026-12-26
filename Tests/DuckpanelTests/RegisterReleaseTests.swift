@@ -3,10 +3,10 @@
   import Testing
 
   private func register(
-    _ settings: [String: String], status: Int = 200, suffix: String = ""
+    _ settings: [String: String], status: Int = 200, suffix: String = "", shared: Server? = nil
   ) throws -> (output: String, paths: [String]) {
-    let server = try Server(uploadStatuses: [status])
-    defer { server.stop() }
+    let server = try shared ?? Server(uploadStatuses: [status])
+    defer { if shared == nil { server.stop() } }
     let process = Process()
     let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(
@@ -107,6 +107,104 @@
       )
       #expect(result.output.hasPrefix("warning: duckpanel:") == (item.length > 200))
       #expect(result.output.split(separator: "\n").count == 2)
+    }
+  }
+
+  private typealias Fields = [String: String]
+
+  private func metadata(_ server: Server, git: Fields?, env: Fields = [:]) throws -> Fields {
+    let root = server.directory
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let stub = root.appendingPathComponent("git")
+    let commands = """
+      #!/bin/bash
+      cd "$2" || exit 1
+      shift 2
+      case "$*" in
+        'rev-parse HEAD') cat commit ;;
+        'branch --show-current') cat branch ;;
+        'remote get-url origin') cat repository ;;
+        *) exit 1 ;;
+      esac
+      """
+    try (git == nil ? "#!/bin/bash\nexit 127" : commands).write(
+      to: stub, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+    for key in ["commit", "branch", "repository"] {
+      let file = root.appendingPathComponent(key)
+      try? FileManager.default.removeItem(at: file)
+      try git?[key]?.write(to: file, atomically: true, encoding: .utf8)
+    }
+    var settings = env
+    settings["PATH"] = root.path + ":/usr/bin:/bin"
+    settings["SRCROOT"] = root.path
+    settings["DUCKPANEL_RELEASE"] = "app"
+    settings["DUCKPANEL_UPLOAD_TOKEN"] = "upload-key"
+    let before = server.puts.count
+    let result = try register(settings, shared: server)
+    try #require(server.puts.count == before + 1)
+    let request = try #require(server.puts.last)
+    let raw = request.header + String(decoding: request.body, as: UTF8.self) + result.output
+    #expect(!raw.contains("secret"))
+    #expect(!raw.contains("token"))
+    let fields = try JSONDecoder().decode(Fields.self, from: request.body)
+    #expect(Set(fields.keys).isSubset(of: ["commit", "branch", "repository"]))
+    return fields
+  }
+
+  @Test func registerReleaseMetadata() throws {
+    let server = try Server()
+    defer { server.stop() }
+    #expect(try metadata(server, git: nil) == [:])
+    #expect(try metadata(server, git: ["commit": "", "branch": "", "repository": ""]) == [:])
+    let branch = ["branch": "\"\\" + String(repeating: "é", count: 498)]
+    #expect(try metadata(server, git: branch) == branch)
+  }
+
+  @Test(.enabled(if: casesFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false))
+  func registerReleaseMetadataCases() throws {
+    struct Cases: Decodable {
+      struct Remote: Decodable {
+        let remote: String
+        let repository: String?
+      }
+      struct Source: Decodable { let options, git, env, expect: Fields }
+      struct Value: Decodable {
+        let text: String?
+        init(from decoder: Decoder) throws {
+          struct Repetition: Decodable {
+            let `repeat`: String
+            let times: Int
+          }
+          let value = try decoder.singleValueContainer()
+          if let repeated = try? value.decode(Repetition.self) {
+            text = String(repeating: repeated.repeat, count: repeated.times)
+          } else {
+            text = try? value.decode(String.self)
+          }
+        }
+      }
+      struct Body: Decodable { let values, body: [String: Value] }
+      let repositories: [Remote]
+      let sources: [Source]
+      let bodies: [Body]
+    }
+    let cases = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: #require(casesFile)))
+    let server = try Server()
+    defer { server.stop() }
+    for item in cases.repositories {
+      let body = try metadata(server, git: ["repository": item.remote])
+      #expect(body["repository"] == item.repository, "\(item.remote)")
+    }
+    for item in cases.sources {
+      let body = try metadata(server, git: item.git, env: item.env)
+      for key in ["commit", "branch", "repository"] where (item.options[key] ?? "").isEmpty {
+        #expect(body[key] == item.expect[key], "\(key)")
+      }
+    }
+    for item in cases.bodies {
+      let body = try metadata(server, git: item.values.compactMapValues(\.text))
+      #expect(body == item.body.compactMapValues(\.text).filter { $0.key != "update_id" })
     }
   }
 #endif
