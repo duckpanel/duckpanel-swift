@@ -1,10 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Send commit lists when registering releases from Xcode. Set
-  `DUCKPANEL_UPLOAD_COMMITS=false` to opt out.
-
 ## 0.1.0 (2026-12-21)
 
 Initial Swift SDK for iOS, macOS, tvOS, watchOS and visionOS, meeting
@@ -21,6 +16,8 @@ duckpanel contract 1.2.
   default to development in simulators.
 - Capture errors manually and save uncaught Objective-C exceptions for
   reporting on the next launch.
+- Send commit lists when registering releases from Xcode. Set
+  `DUCKPANEL_UPLOAD_COMMITS=false` to opt out.
 
 ## Unreleased
 
