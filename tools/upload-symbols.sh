@@ -22,7 +22,7 @@ fi
 while [[ $url == */ ]]; do url=${url%/}; done
 umask 077
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/duckpanel.XXXXXXXX") || { warn 'cannot create temporary directory'; exit 0; }
-trap 'rm -f "$tmp/release" "$tmp/auth" "$tmp/files" "$tmp/headers" "$tmp/reply" "$tmp/status"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/history" "$tmp/compressed" "$tmp/release" "$tmp/auth" "$tmp/files" "$tmp/headers" "$tmp/reply" "$tmp/status"; rmdir "$tmp"' EXIT
 if [[ $DUCKPANEL_UPLOAD_TOKEN == *$'\n'* || $DUCKPANEL_UPLOAD_TOKEN == *$'\r'* ]] ||
    ! printf 'Authorization: Bearer %s\n' "$DUCKPANEL_UPLOAD_TOKEN" > "$tmp/auth"; then
   warn 'cannot prepare authorization header'
@@ -75,14 +75,14 @@ clean_repository() {
 }
 
 release_body() {
-  local commit branch repository key value json
+  local commit repository key value head=
   local hash='^([[:xdigit:]]{40}|[[:xdigit:]]{64})$'
-  local root=${SRCROOT:-.}
   # Xcode can allow listing the project folder but hide its checkout from git.
   if [[ ! -e $root/.git ]] && ls -1a "$root" | grep -Fx .git >/dev/null; then
     :
   elif git -C "$root" rev-parse HEAD:./ >/dev/null; then
     commit=$(git -C "$root" rev-parse HEAD) || commit=
+    [[ $commit =~ $hash ]] && head=$commit
     branch=$(git -C "$root" branch --show-current) || branch=
     repository=$(git -C "$root" remote get-url origin) || repository=
   fi
@@ -104,7 +104,7 @@ release_body() {
     fi
   fi
   repository=$(clean_repository "$repository")
-  plutil -create binary1 "$tmp/release" >/dev/null || { printf '{}'; return; }
+  plutil -create binary1 "$tmp/release" >/dev/null || { json='{}'; return; }
   for key in commit branch repository; do
     value=${!key}
     [[ -n $value ]] || continue
@@ -112,7 +112,10 @@ release_body() {
     plutil -insert "$key" -string "$value" "$tmp/release" >/dev/null
   done
   json=$(plutil -convert json -o - "$tmp/release") || json='{}'
-  printf '%s' "$json"
+  if [[ -n $head && $json == *'"commit":'* ]]; then
+    eligible=true
+    [[ $json == *'"branch":'* ]] || branch=
+  fi
 }
 
 history_json() {
@@ -138,7 +141,7 @@ history_json() {
   git -C "$root" -c core.quotePath=false log -n "$limit" "$range" --name-only \
     --format=%x1e%H%x1f%an%x1f%ae%x1f%aI%x1f%B%x1f |
     iconv -f UTF-8 -t UTF-8 -c |
-    LC_ALL=en_US.UTF-8 awk -v partial="$partial" '
+    BODY="$json" LC_ALL=en_US.UTF-8 awk -v partial="$partial" '
     BEGIN {
       RS="\036"; FS="\037"
       for (i=1;i<32;i++) escape[sprintf("%c",i)]=sprintf("\\u%04x",i)
@@ -146,9 +149,9 @@ history_json() {
       # Older macOS awk indexes bytes even in a UTF-8 locale.
       if (length("😀")>1)
         for (i=128;i<192;i++) continuation[sprintf("%c",i)]=1
-      printf "{\"commits_partial\":%s,\"commits\":[",partial
     }
     function quote(s, truncate,    i,c,n,out,pending) {
+      if (length(s)<=4000 && s !~ /[\001-\037"\\]/) return "\"" s "\""
       out="\""
       for (i=1;i<=length(s);i++) {
         c=substr(s,i,1)
@@ -162,7 +165,11 @@ history_json() {
     NR==1 && !length {next}
     NF!=6 {exit 1}
     {
-      if (count++) printf ","
+      if (!count++) {
+        prefix=ENVIRON["BODY"]
+        if (length(prefix)) sub(/}$/,",",prefix); else prefix="{"
+        printf "%s\"commits_partial\":%s,\"commits\":[",prefix,partial
+      } else printf ","
       printf "{\"id\":%s,\"author\":{\"name\":%s,\"email\":%s},",quote($1),quote($2),quote($3)
       printf "\"time\":%s,\"message\":%s,\"files\":[",quote($4),quote($5,1)
       total=split($6,paths,"\n"); sep=""
@@ -171,12 +178,62 @@ history_json() {
       }
       printf "]}"
     }
-    END {print "]}"}
+    END {if (count) print "]}"}
     '
 }
 
+# plutil normalizes the array to compact JSON. Validate every element,
+# including those beyond the twenty candidates we consider.
+candidate_ids() {
+  plutil -extract commits json -o - "$tmp/reply" | awk '
+    {
+      if (!sub(/^\[/,"") || !sub(/\]$/,"")) exit 1
+      while (length) {
+        if (!match($0,/^"([^"\\]|\\.)*"/)) exit 1
+        id=substr($0,2,RLENGTH-2)
+        if (++n<=20 && id ~ /^[[:xdigit:]]+$/) print id
+        $0=substr($0,RLENGTH+1)
+        if (length && !sub(/^,/,"")) exit 1
+      }
+    }
+    END {if (NR!=1) exit 1}
+  '
+}
+
+send_commits() {
+  local query= status ids deadline remaining size
+  local timeout=5
+  [[ $DUCKPANEL_TEST_COMMIT_TIMEOUT =~ ^[1-9][0-9]?$ ]] && timeout=$DUCKPANEL_TEST_COMMIT_TIMEOUT
+  [[ -z $branch ]] || query="?branch=$(encode "$branch")"
+  reason='no answer'
+  deadline=$((SECONDS + timeout))
+  status=$(curl -q -s --max-time "$timeout" -H "@$tmp/auth" -o "$tmp/reply" -w '%{http_code}' \
+    --path-as-is --url "$url/v1/release-commits$query") || return 1
+  [[ $status == 200 ]] || { reason="HTTP $status"; return 1; }
+  ids=$(candidate_ids) || return 1
+  reason=git
+  # Only hex digits and newlines can reach this word split.
+  history_json $ids > "$tmp/history" || {
+    if (( SECONDS >= deadline )); then reason='no answer'; fi
+    return 1
+  }
+  if (( SECONDS >= deadline )); then reason='no answer'; return 1; fi
+  if [[ ! -s $tmp/history ]]; then reason=; return 1; fi
+  plutil -convert json -o /dev/null "$tmp/history" >/dev/null || return 1
+  gzip -c < "$tmp/history" > "$tmp/compressed" || return 1
+  size=$(wc -c < "$tmp/compressed") || return 1
+  (( size <= 262144 )) || { reason='too large'; return 1; }
+  reason='no answer'
+  remaining=$((deadline - SECONDS))
+  (( remaining > 0 )) || return 1
+  status=$(curl -q -s --max-time "$remaining" -o /dev/null -w '%{http_code}' \
+    -X PUT -H "@$tmp/auth" -H 'Content-Type: application/json' -H 'Content-Encoding: gzip' \
+    --data-binary "@$tmp/compressed" --path-as-is --url "$endpoint") || return 1
+  [[ $status == 200 || $status == 201 ]] || { reason="HTTP $status"; return 1; }
+}
 
 register_release() {
+  local root=${SRCROOT:-.} json branch eligible=false reason= endpoint
   local name=$DUCKPANEL_RELEASE version build status plist=$TARGET_BUILD_DIR/$INFOPLIST_PATH
   if [[ $CONFIGURATION == [Dd][Ee][Bb][Uu][Gg] ]]; then
     echo 'duckpanel: debug build; release not registered'
@@ -200,10 +257,17 @@ register_release() {
     warn 'release name exceeds 200 characters'
     return
   fi
-  status=$(curl -q -s --max-time "${DUCKPANEL_TEST_TIMEOUT:-10}" -o /dev/null -w '%{http_code}' \
-    -X PUT -H "@$tmp/auth" -H 'Content-Type: application/json' --data "$(release_body)" \
-    --path-as-is --url "$url/v1/releases/$(encode "$name")") ||
-    { warn "release registration failed (curl exit $?)"; return; }
+  release_body
+  endpoint="$url/v1/releases/$(encode "$name")"
+  if [[ $eligible == true && $DUCKPANEL_UPLOAD_COMMITS != [Ff][Aa][Ll][Ss][Ee] ]] && send_commits; then
+    status=200
+  else
+    [[ -z $reason ]] || warn "commit list not sent ($reason)"
+    status=$(curl -q -s --max-time "${DUCKPANEL_TEST_TIMEOUT:-10}" -o /dev/null -w '%{http_code}' \
+      -X PUT -H "@$tmp/auth" -H 'Content-Type: application/json' --data "$json" \
+      --path-as-is --url "$endpoint") ||
+      { warn "release registration failed (curl exit $?)"; return; }
+  fi
   if [[ $status == 2?? ]]; then
     name=${name//"$DUCKPANEL_UPLOAD_TOKEN"/[redacted]}
     printf 'duckpanel: release %s registered\n' "${name//[$'\r\n']/ }"

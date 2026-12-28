@@ -26,6 +26,7 @@
     let input = Pipe()
     process.standardInput = input
     process.environment = [
+      "SRCROOT": server.directory.path,
       "PATH": "/usr/bin:/bin", "NO_PROXY": "*", "DUCKPANEL_UPLOAD_TOKEN": "secret-token",
       "DUCKPANEL_URL": "http://[::1]:\(server.listener.port!.rawValue)\(suffix)",
     ].merging(settings.filter { $0.key != "DUCKPANEL_RELEASE" }) { _, new in new }
@@ -112,6 +113,7 @@
 
     func body(_ source: String, profile: String? = nil, sha: String? = nil) throws -> Fields {
       var settings = environment
+      settings["DUCKPANEL_UPLOAD_COMMITS"] = "false"
       settings["SRCROOT"] = source
       settings["DUCKPANEL_RELEASE"] = "app"
       settings["GITHUB_SHA"] = sha
@@ -171,6 +173,7 @@
       try git?[key]?.write(to: file, atomically: true, encoding: .utf8)
     }
     var settings = env
+    settings["DUCKPANEL_UPLOAD_COMMITS"] = "false"
     settings["PATH"] = root.path + ":/usr/bin:/bin"
     settings["SRCROOT"] = root.path
     settings["DUCKPANEL_RELEASE"] = "app"
@@ -369,5 +372,225 @@
         #expect(body == item.body.compactMapValues(\.text).filter { $0.key != "update_id" })
       }
     }
+  }
+
+  @Suite(.serialized)
+  struct RegisterReleaseCommits {
+    typealias Object = [String: Any]
+    private func run(_ scenario: String) throws {
+      var answer = (200, #"{"commits":[]}"#)
+      var response = (201, "")
+      func fixture(_ number: String) throws -> (Int, String) {
+        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+          .appendingPathComponent("Fixtures/release-commits")
+        let file = try #require(
+          FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.hasPrefix(number + "-") && $0.pathExtension == "json" })
+        let parts = try String(contentsOf: file, encoding: .utf8).split(
+          separator: "\n", maxSplits: 1)
+        return (Int(parts[0].split(separator: " ")[1])!, String(parts[1]))
+      }
+      var calls = [Server.Put]()
+      let server = try Server(route: { header, data in
+        guard let data else { return nil }
+        calls.append(.init(header: header, body: data))
+        let reply =
+          header.hasPrefix("GET ")
+          ? answer : header.contains("Content-Encoding: gzip") ? response : (200, "")
+        return reply.0 == 0 ? nil : reply
+      })
+      defer { server.stop() }
+      let root = server.directory.appendingPathComponent("repo")
+      let repo = try History(root)
+      let base = try repo.git("rev-parse", "HEAD")
+      var settings = [
+        "SRCROOT": root.path, "DUCKPANEL_RELEASE": "app", "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1", "DUCKPANEL_TEST_COMMIT_TIMEOUT": "20",
+      ]
+      var reason: String?
+      var skip = false
+      var partial = true
+      var count = 1
+      var message = "next"
+      func known(_ ids: [String]) throws {
+        answer.1 = String(
+          decoding: try JSONSerialization.data(withJSONObject: ["commits": ids]), as: UTF8.self)
+      }
+      switch scenario {
+      case "detached": try repo.git("checkout", "-q", "--detach")
+      case "controls":
+        message = "a" + String((1...29).map { Character(UnicodeScalar($0)!) }) + "\"\\u000a😀𝄞\\"
+      case "long": message = String(repeating: "😀𝄞", count: 2002)
+      case "git":
+        let stub = server.directory.appendingPathComponent("git")
+        try """
+        #!/bin/bash
+        [[ $* == *" log "* ]] && exit 2
+        exec /usr/bin/git "$@"
+        """.write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+        settings["PATH"] = server.directory.path + ":/usr/bin:/bin"
+        reason = "git"
+      case "field":
+        message = "bad\u{1f}field"
+        reason = "git"
+      case "separator":
+        message = "bad\u{1e}record"
+        reason = "git"
+      case "large":
+        try known([base])
+        var stream = ""
+        for i in 0..<130 {
+          let text = (0..<110).map { _ in UUID().uuidString }.joined()
+          stream +=
+            "commit refs/heads/feature/a\ncommitter test <test@example.com> 1700000000 +0000\ndata \(text.utf8.count)\n\(text)\n"
+          if i == 0 { stream += "from \(base)\n" }
+          stream += "\n"
+        }
+        try repo.git("fast-import", "--quiet", input: Data(stream.utf8))
+        reason = "too large"
+      case "merge":
+        try repo.git("checkout", "-qb", "side")
+        try repo.commit("side")
+        try repo.git("checkout", "-q", "feature/a")
+        try repo.git("commit", "--allow-empty", "-qm", "main")
+        try repo.git("merge", "-q", "--no-ff", "side", "-m", "merge")
+        try known([base])
+        partial = false
+        count = 4
+      case "linear":
+        try repo.commit("middle")
+        let other = try repo.git("commit-tree", "HEAD^{tree}", "-m", "other")
+        try known(["--bad", other, base])
+        partial = false
+        count = 2
+      case "limit": try known(Array(repeating: "invalid", count: 20) + [base])
+      case "off":
+        settings["DUCKPANEL_UPLOAD_COMMITS"] = "FaLsE"
+        skip = true
+      case "outside":
+        settings["SRCROOT"] = server.directory.path
+        skip = true
+      case "loose":
+        let loose = root.appendingPathComponent("loose")
+        try FileManager.default.createDirectory(at: loose, withIntermediateDirectories: true)
+        settings["SRCROOT"] = loose.path
+        skip = true
+      case "missing":
+        for tool in ["curl", "mktemp", "rm", "rmdir", "wc", "tr", "plutil", "ls", "grep"] {
+          let path = ["/usr/bin/", "/bin/"].map { $0 + tool }.first {
+            FileManager.default.isExecutableFile(atPath: $0)
+          }!
+          try FileManager.default.createSymbolicLink(
+            atPath: server.directory.appendingPathComponent(tool).path, withDestinationPath: path)
+        }
+        settings["PATH"] = server.directory.path
+        skip = true
+      case "10", "11":
+        answer = try fixture(scenario)
+        reason = "HTTP \(answer.0)"
+      case "12", "13", "15":
+        response = try fixture(scenario)
+        reason = "HTTP \(response.0)"
+      case "get500":
+        answer.0 = 500
+        reason = "HTTP 500"
+      case "put500":
+        response.0 = 500
+        reason = "HTTP 500"
+      case "put429":
+        response.0 = 429
+        reason = "HTTP 429"
+      case "getTimeout", "putTimeout":
+        settings["DUCKPANEL_TEST_COMMIT_TIMEOUT"] = "2"
+        if scenario == "getTimeout" { answer.0 = 0 } else { response.0 = 0 }
+        reason = "no answer"
+      case "invalid":
+        answer.1 = #"{"commits":[42]}"#
+        reason = "no answer"
+      case "02", "05", "07", "08", "09", "14": response = try fixture(scenario)
+      default: break
+      }
+      try repo.commit(message)
+      if scenario == "bytes" {
+        try Data([110, 101, 255, 120, 116]).write(to: root.appendingPathComponent(".git/raw"))
+        try repo.git(
+          "-c", "i18n.commitEncoding=unknown", "commit", "--amend", "-q", "-F", ".git/raw")
+      }
+      let head = try repo.git("rev-parse", "HEAD")
+      if scenario == "head" { try known([head]) }
+      if scenario == "shallow" {
+        let clone = server.directory.appendingPathComponent("clone")
+        try repo.git("clone", "-q", "--depth", "1", root.absoluteString, clone.path)
+        settings["SRCROOT"] = clone.path
+      }
+      let output = try register(settings, shared: server).output
+      let requests = server.queue.sync { calls }
+      #expect(output.contains("release app registered"))
+      #expect(output.contains("no dSYMs found"))
+      #expect(!output.contains("test@example.com"))
+      let warnings = output.split(separator: "\n").filter { $0.contains("commit list") }.map(
+        String.init)
+      #expect(
+        warnings == (reason.map { ["warning: duckpanel: commit list not sent (\($0))"] } ?? []))
+      let gets = requests.filter { $0.header.hasPrefix("GET ") }
+      #expect(gets.count == (skip ? 0 : 1))
+      if !skip {
+        let query = scenario == "detached" ? "" : "?branch=feature%2Fa"
+        #expect(gets.first?.header.hasPrefix("GET /v1/release-commits\(query) ") == true)
+      }
+      for request in requests {
+        #expect(request.header.contains("Authorization: Bearer secret-token"))
+      }
+      let puts = requests.filter { $0.header.hasPrefix("PUT /v1/releases/app ") }
+      let plain = skip || reason != nil || scenario == "head"
+      let retry = response.0 != 200 && response.0 != 201
+      try #require(puts.count == (retry ? 2 : 1))
+      if plain {
+        let last = puts.last!
+        #expect(!last.header.contains("Content-Encoding"))
+        let json = try #require(JSONSerialization.jsonObject(with: last.body) as? Object)
+        #expect(json["commits"] == nil && json["commits_partial"] == nil)
+        if !retry { return }
+      }
+      try #require(puts[0].header.contains("Content-Encoding: gzip"))
+      let body = try unpack(puts[0].body)
+      #expect(body["commits_partial"] as? Bool == partial)
+      #expect(body["commit"] as? String == head)
+      let list = try #require(body["commits"] as? [Object])
+      try #require(list.count == count)
+      let expected = try repo.git("log", "-n", "\(count)", "--format=%H").components(
+        separatedBy: "\n")
+      #expect(list.compactMap { $0["id"] as? String } == expected)
+      let first = list[0]
+      #expect(first["author"] as? Fields == ["name": repo.name, "email": "test@example.com"])
+      #expect(first["message"] as? String == String(message.prefix(4000)))
+      #expect(first["files"] as? [String] == ["雪.txt"])
+      #expect(first["time"] as? String == "2026-12-28T10:02:11+01:00")
+    }
+    @Test func gitError() throws { try run("git") }
+    @Test func fieldSeparator() throws { try run("field") }
+    @Test func recordSeparator() throws { try run("separator") }
+    @Test func get401() throws { try run("10") }
+    @Test func get429() throws { try run("11") }
+    @Test func get500() throws { try run("get500") }
+    @Test func getTimeout() throws { try run("getTimeout") }
+    @Test func put400() throws { try run("13") }
+    @Test func put413() throws { try run("12") }
+    @Test func put415() throws { try run("15") }
+    @Test func put429() throws { try run("put429") }
+    @Test func put500() throws { try run("put500") }
+    @Test func putTimeout() throws { try run("putTimeout") }
+    @Test func tooLarge() throws { try run("large") }
+    @Test func missingGit() throws { try run("missing") }
+    @Test func outsideRepository() throws { try run("outside") }
+    @Test func untrackedFolder() throws { try run("loose") }
+    @Test func disabled() throws { try run("off") }
+    @Test func malformedAnswer() throws { try run("invalid") }
+    @Test(arguments: [
+      "02", "05", "07", "08", "09", "14", "linear", "merge", "shallow", "head", "controls", "long",
+      "bytes", "limit", "detached",
+    ])
+    func success(_ scenario: String) throws { try run(scenario) }
   }
 #endif

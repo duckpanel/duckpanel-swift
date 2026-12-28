@@ -11,7 +11,7 @@
       try git("init", "-q", "-b", "feature/a")
       try commit("base")
     }
-    @discardableResult func git(_ args: String...) throws -> String {
+    @discardableResult func git(_ args: String..., input: Data? = nil) throws -> String {
       let p = Process()
       p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
       p.arguments = ["-C", root.path] + args
@@ -24,7 +24,11 @@
       p.environment = env
       let pipe = Pipe()
       p.standardOutput = pipe
+      let stdin = Pipe()
+      p.standardInput = stdin
       try p.run()
+      if let input { stdin.fileHandleForWriting.write(input) }
+      try stdin.fileHandleForWriting.close()
       let data = pipe.fileHandleForReading.readDataToEndOfFile()
       p.waitUntilExit()
       try #require(p.terminationStatus == 0)
