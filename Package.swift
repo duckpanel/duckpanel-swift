@@ -11,7 +11,7 @@ let package = Package(
       name: "Duckpanel", dependencies: ["ExceptionHook"],
       resources: [.copy("PrivacyInfo.xcprivacy")]),
     .executableTarget(name: "DuckpanelConformanceAdapter", dependencies: ["Duckpanel"]),
-    .testTarget(name: "DuckpanelTests", dependencies: ["Duckpanel"]),
+    .testTarget(name: "DuckpanelTests", dependencies: ["Duckpanel"], resources: [.copy("Fixtures")]),
   ],
   swiftLanguageModes: [.v6]
 )

@@ -115,6 +115,67 @@ release_body() {
   printf '%s' "$json"
 }
 
+history_json() {
+  local id shallow partial=true limit=1 range=HEAD
+  for id in "$@"; do
+    [[ $id =~ ^[[:xdigit:]]{7,64}$ ]] || continue
+    (( SECONDS < deadline )) || return 1
+    git -C "$root" merge-base --is-ancestor "$id" HEAD
+    case $? in
+      0) range="$id..HEAD"; limit=1000; partial=false; break ;;
+      1|128) ;;
+      *) return 1 ;;
+    esac
+  done
+  (( SECONDS < deadline )) || return 1
+  shallow=$(git -C "$root" rev-parse --is-shallow-repository) || return 1
+  case $shallow in
+    true) partial=true; limit=1000 ;;
+    false) ;;
+    *) return 1 ;;
+  esac
+  (( SECONDS < deadline )) || return 1
+  git -C "$root" -c core.quotePath=false log -n "$limit" "$range" --name-only \
+    --format=%x1e%H%x1f%an%x1f%ae%x1f%aI%x1f%B%x1f |
+    iconv -f UTF-8 -t UTF-8 -c |
+    LC_ALL=en_US.UTF-8 awk -v partial="$partial" '
+    BEGIN {
+      RS="\036"; FS="\037"
+      for (i=1;i<32;i++) escape[sprintf("%c",i)]=sprintf("\\u%04x",i)
+      escape["\""]="\\\""; escape["\\"]="\\\\"
+      # Older macOS awk indexes bytes even in a UTF-8 locale.
+      if (length("😀")>1)
+        for (i=128;i<192;i++) continuation[sprintf("%c",i)]=1
+      printf "{\"commits_partial\":%s,\"commits\":[",partial
+    }
+    function quote(s, truncate,    i,c,n,out,pending) {
+      out="\""
+      for (i=1;i<=length(s);i++) {
+        c=substr(s,i,1)
+        if (truncate && !(c in continuation) && ++n>4000) break
+        if (truncate && c=="\n") {pending=pending escape[c]; continue}
+        out=out pending; pending=""
+        out=out ((c in escape) ? escape[c] : c)
+      }
+      return out "\""
+    }
+    NR==1 && !length {next}
+    NF!=6 {exit 1}
+    {
+      if (count++) printf ","
+      printf "{\"id\":%s,\"author\":{\"name\":%s,\"email\":%s},",quote($1),quote($2),quote($3)
+      printf "\"time\":%s,\"message\":%s,\"files\":[",quote($4),quote($5,1)
+      total=split($6,paths,"\n"); sep=""
+      for (i=1;i<=total;i++) if (length(paths[i])) {
+        printf "%s%s",sep,quote(paths[i]); sep=","
+      }
+      printf "]}"
+    }
+    END {print "]}"}
+    '
+}
+
+
 register_release() {
   local name=$DUCKPANEL_RELEASE version build status plist=$TARGET_BUILD_DIR/$INFOPLIST_PATH
   if [[ $CONFIGURATION == [Dd][Ee][Bb][Uu][Gg] ]]; then
