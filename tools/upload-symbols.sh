@@ -139,8 +139,8 @@ history_json() {
   esac
   (( SECONDS < deadline )) || return 1
   # Map an existing file separator to an extra field so NF rejects the record.
-  git -C "$root" log -z -n "$limit" "$range" --name-only \
-    --format=%x1e%H%x1f%an%x1f%ae%x1f%aI%x1f%B%x1f |
+  git -C "$root" -c log.showSignature=false -c i18n.logOutputEncoding=UTF-8 log -z -n "$limit" --name-only \
+    --format=%x1e%H%x1f%an%x1f%ae%x1f%aI%x1f%B%x1f "$range" -- |
     tr '\035\000' '\037\035' |
     iconv -f UTF-8 -t UTF-8 -c |
     BODY="$json" LC_ALL=en_US.UTF-8 awk -v partial="$partial" '

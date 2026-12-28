@@ -433,6 +433,10 @@
       case "long": message = String(repeating: "😀𝄞", count: 2002)
       case "parser":
         reason = "git"
+      case "signature": try repo.git("config", "log.showSignature", "true")
+      case "revision":
+        files.append("HEAD")
+        try Data().write(to: root.appendingPathComponent("HEAD"))
       case "git":
         let stub = server.directory.appendingPathComponent("git")
         try """
@@ -587,6 +591,8 @@
     @Test func fileSeparator() throws { try run("fileSeparator") }
     @Test func groupSeparator() throws { try run("groupSeparator") }
     @Test func parserRejection() throws { try run("parser") }
+    @Test func signatureConfig() throws { try run("signature") }
+    @Test func revisionFile() throws { try run("revision") }
     @Test func gitError() throws { try run("git") }
     @Test func fieldSeparator() throws { try run("field") }
     @Test func recordSeparator() throws { try run("separator") }
