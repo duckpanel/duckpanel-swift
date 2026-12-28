@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Send commit lists when registering releases from Xcode. Set
+  `DUCKPANEL_UPLOAD_COMMITS=false` to opt out.
+
 ## 0.1.0 (2026-12-21)
 
 Initial Swift SDK for iOS, macOS, tvOS, watchOS and visionOS, meeting

@@ -363,10 +363,20 @@ it. The script skips `git` there and relies on CI variables for these details
 unless you disable sandboxing for the phase. The script strips user names,
 passwords and query tokens from repository addresses.
 
+With an upload token and a project tracked by Git, registration also sends
+commits since the last registered release on the branch. This includes commit
+IDs, author names and email addresses, timestamps, messages (up to 4,000
+characters) and changed file names. File contents and diffs are never sent.
+The server stores only a hash of each email address. Set
+`DUCKPANEL_UPLOAD_COMMITS=false` to skip the list. The script checks a
+five-second budget between Git commands but cannot interrupt a hung Git
+process. If sending the list fails, the script registers without it and the
+build continues.
+
 Use an absolute `http` or `https` address without a query or fragment for
 `DUCKPANEL_URL`. Otherwise the script warns once and sends nothing.
-The registration request runs once with a 10-second timeout and no retry.
-A failure gives one warning and never fails the build. The script never
+Registration without commits runs once with a 10-second timeout.
+A registration failure warns and never fails the build. The script never
 prints the upload token.
 
 ## Screenshots and logs
