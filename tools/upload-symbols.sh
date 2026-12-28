@@ -138,8 +138,10 @@ history_json() {
     *) return 1 ;;
   esac
   (( SECONDS < deadline )) || return 1
-  git -C "$root" -c core.quotePath=false log -n "$limit" "$range" --name-only \
+  # Map an existing file separator to an extra field so NF rejects the record.
+  git -C "$root" log -z -n "$limit" "$range" --name-only \
     --format=%x1e%H%x1f%an%x1f%ae%x1f%aI%x1f%B%x1f |
+    tr '\035\000' '\037\035' |
     iconv -f UTF-8 -t UTF-8 -c |
     BODY="$json" LC_ALL=en_US.UTF-8 awk -v partial="$partial" '
     BEGIN {
@@ -172,7 +174,10 @@ history_json() {
       } else printf ","
       printf "{\"id\":%s,\"author\":{\"name\":%s,\"email\":%s},",quote($1),quote($2),quote($3)
       printf "\"time\":%s,\"message\":%s,\"files\":[",quote($4),quote($5,1)
-      total=split($6,paths,"\n"); sep=""
+      # Git inserts one newline between the format terminator and the first path.
+      sub(/^\035\n/, "", $6)
+      # BSD awk also splits on newlines with a single-character string separator.
+      total=split($6,paths,/[\035]/); sep=""
       for (i=1;i<=total;i++) if (length(paths[i])) {
         printf "%s%s",sep,quote(paths[i]); sep=","
       }

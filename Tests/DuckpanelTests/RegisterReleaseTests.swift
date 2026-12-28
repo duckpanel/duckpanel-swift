@@ -416,10 +416,20 @@
         answer.1 = String(
           decoding: try JSONSerialization.data(withJSONObject: ["commits": ids]), as: UTF8.self)
       }
+      var files = ["雪.txt"]
       switch scenario {
       case "detached": try repo.git("checkout", "-q", "--detach")
+      case "names":
+        files += ["f\"q", "a\\b", "\\u0041", "a\tb", "a\nb"]
+        for file in files { try Data().write(to: root.appendingPathComponent(file)) }
+      case "fileSeparator":
+        try Data().write(to: root.appendingPathComponent("a\u{1d}b"))
+        reason = "git"
+      case "groupSeparator":
+        message = "a\u{1d}b"
+        reason = "git"
       case "controls":
-        message = "a" + String((1...29).map { Character(UnicodeScalar($0)!) }) + "\"\\u000a😀𝄞\\"
+        message = "a" + String((1...28).map { Character(UnicodeScalar($0)!) }) + "\"\\u000a😀𝄞\\"
       case "long": message = String(repeating: "😀𝄞", count: 2002)
       case "git":
         let stub = server.directory.appendingPathComponent("git")
@@ -565,9 +575,13 @@
       let first = list[0]
       #expect(first["author"] as? Fields == ["name": repo.name, "email": "test@example.com"])
       #expect(first["message"] as? String == String(message.prefix(4000)))
-      #expect(first["files"] as? [String] == ["雪.txt"])
+      let paths = try #require(first["files"] as? [String])
+      #expect(paths.sorted() == files.sorted())
       #expect(first["time"] as? String == "2026-12-28T10:02:11+01:00")
     }
+    @Test func realFileNames() throws { try run("names") }
+    @Test func fileSeparator() throws { try run("fileSeparator") }
+    @Test func groupSeparator() throws { try run("groupSeparator") }
     @Test func gitError() throws { try run("git") }
     @Test func fieldSeparator() throws { try run("field") }
     @Test func recordSeparator() throws { try run("separator") }
