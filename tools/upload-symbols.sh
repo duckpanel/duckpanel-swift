@@ -218,19 +218,16 @@ send_commits() {
   ids=$(candidate_ids) || return 1
   reason=git
   # Only hex digits and newlines can reach this word split.
-  history_json $ids > "$tmp/history" || {
-    if (( SECONDS >= deadline )); then reason='no answer'; fi
-    return 1
-  }
-  if (( SECONDS >= deadline )); then reason='no answer'; return 1; fi
+  history_json $ids > "$tmp/history" || return 1
+  (( SECONDS < deadline )) || return 1
   if [[ ! -s $tmp/history ]]; then reason=; return 1; fi
   plutil -convert json -o /dev/null "$tmp/history" >/dev/null || return 1
   gzip -c < "$tmp/history" > "$tmp/compressed" || return 1
   size=$(wc -c < "$tmp/compressed") || return 1
   (( size <= 262144 )) || { reason='too large'; return 1; }
-  reason='no answer'
   remaining=$((deadline - SECONDS))
   (( remaining > 0 )) || return 1
+  reason='no answer'
   status=$(curl -q -s --max-time "$remaining" -o /dev/null -w '%{http_code}' \
     -X PUT -H "@$tmp/auth" -H 'Content-Type: application/json' -H 'Content-Encoding: gzip' \
     --data-binary "@$tmp/compressed" --path-as-is --url "$endpoint") || return 1

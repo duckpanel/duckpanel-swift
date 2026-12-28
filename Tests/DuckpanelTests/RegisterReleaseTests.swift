@@ -438,11 +438,13 @@
         files.append("HEAD")
         try Data().write(to: root.appendingPathComponent("HEAD"))
       case "special": message = repo.name
-      case "git":
+      case "git", "deadline":
+        let action = scenario == "deadline" ? "sleep 3" : "exit 2"
+        if scenario == "deadline" { settings["DUCKPANEL_TEST_COMMIT_TIMEOUT"] = "2" }
         let stub = server.directory.appendingPathComponent("git")
         try """
         #!/bin/bash
-        [[ $* == *" log "* ]] && exit 2
+        [[ $* == *" log "* ]] && \(action)
         exec /usr/bin/git "$@"
         """.write(to: stub, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
@@ -595,6 +597,7 @@
     @Test func signatureConfig() throws { try run("signature") }
     @Test func revisionFile() throws { try run("revision") }
     @Test func specialStrings() throws { try run("special") }
+    @Test func gitDeadline() throws { try run("deadline") }
     @Test func gitError() throws { try run("git") }
     @Test func fieldSeparator() throws { try run("field") }
     @Test func recordSeparator() throws { try run("separator") }
