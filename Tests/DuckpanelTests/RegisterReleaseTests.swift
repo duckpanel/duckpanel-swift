@@ -431,6 +431,8 @@
       case "controls":
         message = "a" + String((1...28).map { Character(UnicodeScalar($0)!) }) + "\"\\u000a😀𝄞\\"
       case "long": message = String(repeating: "😀𝄞", count: 2002)
+      case "parser":
+        reason = "git"
       case "git":
         let stub = server.directory.appendingPathComponent("git")
         try """
@@ -522,8 +524,10 @@
       default: break
       }
       try repo.commit(message)
-      if scenario == "bytes" {
-        try Data([110, 101, 255, 120, 116]).write(to: root.appendingPathComponent(".git/raw"))
+      if scenario == "bytes" || scenario == "parser" {
+        let raw: [UInt8] =
+          scenario == "parser" ? [0xf4, 0x90, 0x80, 0x80] : [110, 101, 255, 120, 116]
+        try Data(raw).write(to: root.appendingPathComponent(".git/raw"))
         try repo.git(
           "-c", "i18n.commitEncoding=unknown", "commit", "--amend", "-q", "-F", ".git/raw")
       }
@@ -582,6 +586,7 @@
     @Test func realFileNames() throws { try run("names") }
     @Test func fileSeparator() throws { try run("fileSeparator") }
     @Test func groupSeparator() throws { try run("groupSeparator") }
+    @Test func parserRejection() throws { try run("parser") }
     @Test func gitError() throws { try run("git") }
     @Test func fieldSeparator() throws { try run("field") }
     @Test func recordSeparator() throws { try run("separator") }
