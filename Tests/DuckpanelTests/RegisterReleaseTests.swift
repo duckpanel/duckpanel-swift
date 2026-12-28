@@ -430,6 +430,7 @@
         reason = "git"
       case "controls":
         message = "a" + String((1...28).map { Character(UnicodeScalar($0)!) }) + "\"\\u000a😀𝄞\\"
+      case "crlf": message = "first\r\nsecond\r\n\r\n"
       case "long": message = String(repeating: "😀𝄞", count: 2002)
       case "parser":
         reason = "git"
@@ -585,7 +586,8 @@
       #expect(list.compactMap { $0["id"] as? String } == expected)
       let first = list[0]
       #expect(first["author"] as? Fields == ["name": repo.name, "email": "test@example.com"])
-      #expect(first["message"] as? String == String(message.prefix(4000)))
+      let expectedMessage = scenario == "crlf" ? "first\r\nsecond" : String(message.prefix(4000))
+      #expect(first["message"] as? String == expectedMessage)
       let paths = try #require(first["files"] as? [String])
       #expect(paths.sorted() == files.sorted())
       #expect(first["time"] as? String == "2026-12-28T10:02:11+01:00")
@@ -596,6 +598,7 @@
     @Test func parserRejection() throws { try run("parser") }
     @Test func signatureConfig() throws { try run("signature") }
     @Test func revisionFile() throws { try run("revision") }
+    @Test func trailingCRLF() throws { try run("crlf") }
     @Test func specialStrings() throws { try run("special") }
     @Test func gitDeadline() throws { try run("deadline") }
     @Test func gitError() throws { try run("git") }

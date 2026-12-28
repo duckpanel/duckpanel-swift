@@ -158,7 +158,7 @@ history_json() {
       for (i=1;i<=length(s);i++) {
         c=substr(s,i,1)
         if (truncate && !(c in continuation) && ++n>4000) break
-        if (truncate && c=="\n") {pending=pending escape[c]; continue}
+        if (truncate && (c=="\n" || c=="\r")) {pending=pending escape[c]; continue}
         out=out pending; pending=""
         out=out ((c in escape) ? escape[c] : c)
       }
