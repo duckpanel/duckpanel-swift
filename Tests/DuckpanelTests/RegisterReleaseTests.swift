@@ -437,6 +437,7 @@
       case "revision":
         files.append("HEAD")
         try Data().write(to: root.appendingPathComponent("HEAD"))
+      case "special": message = repo.name
       case "git":
         let stub = server.directory.appendingPathComponent("git")
         try """
@@ -593,6 +594,7 @@
     @Test func parserRejection() throws { try run("parser") }
     @Test func signatureConfig() throws { try run("signature") }
     @Test func revisionFile() throws { try run("revision") }
+    @Test func specialStrings() throws { try run("special") }
     @Test func gitError() throws { try run("git") }
     @Test func fieldSeparator() throws { try run("field") }
     @Test func recordSeparator() throws { try run("separator") }

@@ -4,7 +4,7 @@
 
   struct History {
     let root: URL
-    let name = "test\"\\\t😀"
+    let name = "test\"\\\t😀\u{7f}\u{3}\\u0041\u{2028}end"
     init(_ root: URL) throws {
       self.root = root
       try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
