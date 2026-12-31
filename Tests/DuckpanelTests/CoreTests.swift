@@ -6,7 +6,7 @@ import Testing
 private typealias Object = [String: Any]
 private let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
   .deletingLastPathComponent().deletingLastPathComponent()
-  .appendingPathComponent(".cache/sdk-contract-v1.2.0/fixtures")
+  .appendingPathComponent(".cache/sdk-contract-v1.3.0/fixtures")
 
 @Test func requestBodies() throws {
   let urls = try FileManager.default.contentsOfDirectory(

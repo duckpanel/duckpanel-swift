@@ -1,5 +1,7 @@
 # Duckpanel Swift
 
+The official Swift SDK for Apple platforms for [duckpanel](https://duckpanel.io), simple and affordable product analytics.
+
 Meets duckpanel contract 1.3. See the [conformance report](docs/conformance/contract-1.3.txt).
 
 The Swift 6 core supports iOS 15, macOS 12, tvOS 15, watchOS 8 and visionOS 1 or later.
@@ -10,7 +12,7 @@ Add this Swift Package Manager dependency to `Package.swift`. Use `upToNextMinor
 because minor releases during 0.x may introduce breaking changes.
 
 ```swift
-.package(url: "https://github.com/duckpanel/duckpanel-swift", .upToNextMinor(from: "0.1.0"))
+.package(url: "https://github.com/duckpanel/duckpanel-swift", .upToNextMinor(from: "0.2.0"))
 ```
 
 Add the product to your app target's dependencies.

@@ -1,25 +1,8 @@
 # Changelog
 
-## 0.1.0 (2026-12-21)
+## 0.2.0 (2026-12-31)
 
-Initial Swift SDK for iOS, macOS, tvOS, watchOS and visionOS, meeting
-duckpanel contract 1.2.
-
-- Use the hosted ingestion endpoint by default or supply a custom URL.
-  An invalid URL triggers a warning and leaves the client uninitialized.
-- Track events with configurable lifetimes, identify users, update user
-  properties and persist device opt-out across launches.
-- Journal events offline, combine nearby writes into snapshots and deliver
-  gzip-compressed batches with retries.
-- Save and flush queued events automatically on supported app lifecycle notifications.
-- Read the app version, device model and screen size when available and
-  default to development in simulators.
-- Capture errors manually and save uncaught Objective-C exceptions for
-  reporting on the next launch.
-- Send commit lists when registering releases from Xcode. Set
-  `DUCKPANEL_UPLOAD_COMMITS=false` to opt out.
-
-## Unreleased
+This release moves the SDK to contract 1.3. You can time your own operations, name the current screen, attach accounts to events with groups, and have every event carry its release and environment. Apple apps gain crash, hang and exit reports, optional screenshots and logs, and a default release of `<version> (<build>)`. The details follow.
 
 - Measure custom durations with `time(_:)` and `timeEnd(_:properties:)`.
 - Set the current screen with `screen(_:)` or normalize a route with
@@ -60,3 +43,22 @@ duckpanel contract 1.2.
   Apps on macOS, tvOS, watchOS and visionOS do not send rage clicks yet.
 - Register the build's release, with its commit, branch and repository, from
   the Xcode Run Script phase of `tools/upload-symbols.sh`.
+
+## 0.1.0 (2026-12-21)
+
+Initial Swift SDK for iOS, macOS, tvOS, watchOS and visionOS, meeting
+duckpanel contract 1.2.
+
+- Use the hosted ingestion endpoint by default or supply a custom URL.
+  An invalid URL triggers a warning and leaves the client uninitialized.
+- Track events with configurable lifetimes, identify users, update user
+  properties and persist device opt-out across launches.
+- Journal events offline, combine nearby writes into snapshots and deliver
+  gzip-compressed batches with retries.
+- Save and flush queued events automatically on supported app lifecycle notifications.
+- Read the app version, device model and screen size when available and
+  default to development in simulators.
+- Capture errors manually and save uncaught Objective-C exceptions for
+  reporting on the next launch.
+- Send commit lists when registering releases from Xcode. Set
+  `DUCKPANEL_UPLOAD_COMMITS=false` to opt out.

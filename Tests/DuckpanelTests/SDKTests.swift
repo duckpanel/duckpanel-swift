@@ -4,7 +4,7 @@ import Testing
 
 @Test func sdkIdentity() {
   #expect(SDK.name == "swift")
-  #expect(SDK.version == "0.1.0")
+  #expect(SDK.version == "0.2.0")
 }
 
 #if os(macOS)
